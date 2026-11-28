@@ -66,6 +66,7 @@
     PaperEngineV2DataService? _service;
     Timer? _timer;
     int _busy;
+    bool _disposed;
 
     protected override async Task OnInitializedAsync()
     {
@@ -73,12 +74,13 @@
         var day = PaperEngineV2DataService.IstDate(DateTimeOffset.UtcNow);
         if (_service is null) { _view = V2OpportunityView.Unavailable(day, "the V2 database is not configured for this dashboard"); return; }
         await LoadAsync();
+        if (_disposed) return;                  // closed during the first read: start no timer
         _timer = new Timer(_ => _ = InvokeAsync(LoadAsync), null, Refresh, Refresh);
     }
 
     async Task LoadAsync()
     {
-        if (_service is null || Interlocked.Exchange(ref _busy, 1) == 1) return;
+        if (_service is null || _disposed || Interlocked.Exchange(ref _busy, 1) == 1) return;
         try
         {
             _view = await _service.LoadOpportunitiesAsync(PaperEngineV2DataService.IstDate(DateTimeOffset.UtcNow), CancellationToken.None);
@@ -87,5 +89,9 @@
         finally { Volatile.Write(ref _busy, 0); }
     }
 
-    public void Dispose() => _timer?.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        _timer?.Dispose();
+    }
 }

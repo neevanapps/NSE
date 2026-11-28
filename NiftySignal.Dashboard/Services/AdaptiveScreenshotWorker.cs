@@ -34,7 +34,15 @@ public sealed class AdaptiveScreenshotWorker(IDbContextFactory<AdaptiveObserverD
                         await AdaptiveScreenshotSchedule.RecoverInterruptedAsync(db, stoppingToken);
                         var now = DateTimeOffset.UtcNow;
                         await AdaptiveScreenshotSchedule.EnqueueAsync(db, DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(5.5)).DateTime), now, stoppingToken,
-                            paper is { Configured: true } ? async (d, c) => ResearchEvents.FromLedger(await paper.LoadLatestAsync(d, c)).Select(e => new ScreenshotEventCandidate(e.Id, e.AtUtc, e.Kind)).ToList() : null);
+                            paper is { Configured: true } ? async (d, c) =>
+                            {
+                                try { return ResearchEvents.FromLedger(await paper.LoadLatestAsync(d, c)).Select(e => new ScreenshotEventCandidate(e.Id, e.AtUtc, e.Kind)).ToList(); }
+                                catch (Exception ex) when (ex is not OperationCanceledException)
+                                {
+                                    logger.LogWarning(ex, "Trade events for screenshots could not be read from the ledger (trade date {TradeDate}); scheduled captures are unaffected.", d);
+                                    throw;
+                                }
+                            } : null);
                         await processor.ProcessOneAsync(db, now, stoppingToken);
                     }
                     finally { await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_unlock(73063005)", CancellationToken.None); }

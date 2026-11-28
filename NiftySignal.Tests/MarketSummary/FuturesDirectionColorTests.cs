@@ -163,13 +163,10 @@ public class FuturesDirectionColorTests
     }
 
     [Fact]
-    public void DetailedFuturesGrid_TintsOnlyTheDirectionalColumns()
+    public void PanelMarkup_HasNoTintedGridCellsOfItsOwn()
     {
-        // source-level guard: the panel's futures grids tint price, strict, enriched, MicroDev, OFI, rolling and return-bps cells and nothing else
+        // the panel's own tinted grids (futures, and the residual grid removed on 2026-11-28) are gone; tinting lives in the summary sections
         var src = File.ReadAllText(Path.Combine(NiftySignal.Tests.Trading.Data.TradingModelTests.RepoRoot(), "NiftySignal.Dashboard", "Components", "Dashboard", "AdaptiveObserverPanel.razor"));
-        var tinted = Regex.Matches(src, @"class=""@Sc\(([^)]*)\)""").Select(m => m.Groups[1].Value).ToList();
-        Assert.NotEmpty(tinted);
-        Assert.All(tinted, t => Assert.Matches(@"PriceDisplacement|StrictDelta|EnrichedDelta|ReturnBps|Residual|\.(Strict|Enriched|MicroDev|Ofi|BarPx|RollPx)$|^(frMicro|avgMicro|davgMicro|o5|m5|a5m|da5m|a5\.Ofi5|da5\.Ofi5)$|^dr\.", t));
-        Assert.DoesNotContain(tinted, t => Regex.IsMatch(t, "Oi|Basis|Volume|Efficiency|Duration|Urgency|Gross|Abs|DeltaChange", RegexOptions.IgnoreCase));
+        Assert.Empty(Regex.Matches(src, @"class=""@Sc\(([^)]*)\)"""));
     }
 }

@@ -26,7 +26,8 @@ public sealed class ContractHistory
 {
     readonly Dictionary<string, Dictionary<int, ContractBar>> _byToken = new(StringComparer.Ordinal);
 
-    public ContractHistory(IEnumerable<ContractBar> bars, IReadOnlyDictionary<int, double> barDurationSeconds)
+    /// <param name="barTimes">Availability times of each completed bar's boundaries; used only to report when a Day baseline was observed, never in a calculation.</param>
+    public ContractHistory(IEnumerable<ContractBar> bars, IReadOnlyDictionary<int, double> barDurationSeconds, IReadOnlyDictionary<int, (DateTimeOffset Start, DateTimeOffset End)>? barTimes = null)
     {
         foreach (var b in bars)
         {
@@ -35,9 +36,12 @@ public sealed class ContractHistory
         }
 
         BarDurationSeconds = barDurationSeconds;
+        BarTimes = barTimes;
     }
 
     public IReadOnlyDictionary<int, double> BarDurationSeconds { get; }
+
+    public IReadOnlyDictionary<int, (DateTimeOffset Start, DateTimeOffset End)>? BarTimes { get; }
 
     public ContractBar? Get(string token, int barSeq) => _byToken.TryGetValue(token, out var m) && m.TryGetValue(barSeq, out var b) ? b : null;
 

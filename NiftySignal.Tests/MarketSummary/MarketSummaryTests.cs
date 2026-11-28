@@ -248,7 +248,7 @@ public class MarketSummaryTests
     {
         var b = BasketAt();
         var (_, all) = Data(b, 6);
-        var zeroed = all.Select(x => x with { TotalQuantity = 0, StrictDelta = 0, PriceStart = 0, IvStart = 0, OiStart = 0, GrossOfi = 0, NetOfi = 0 }).ToList();
+        var zeroed = all.Select(x => x with { TotalQuantity = 0, StrictDelta = 0, PriceStart = 0, IvStart = 0, OiStart = 0, GrossOfi = 0, NetOfi = 0, IvEnd = x.BarSeq == 1 ? 0 : x.IvEnd }).ToList();      // bar 1 end = the 5-bar window's IV start boundary
         var row = OptionSummaryCalculator.Compute(b, GridKind.Atm, new ContractHistory(zeroed, Enumerable.Range(1, 6).ToDictionary(i => i, _ => 30d)), 6).Rows[0];
         Assert.Null(row.Ce!.Strict.Ratio);
         Assert.Null(row.Ce.Price.Raw);        // non-positive start price: unavailable, not zero

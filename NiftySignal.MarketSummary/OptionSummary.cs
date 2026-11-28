@@ -12,7 +12,8 @@ public sealed record SideSummary(
 /// <summary>Direction block: CE minus PE everywhere except OI (PE minus CE); every ratio is built from the COMBINED numerators / denominators, never by subtracting displayed percentages.</summary>
 public sealed record DirectionSummary(Metric Price, Metric Roll, Metric Strict, Metric Enriched, Metric Oi, Metric MicroDev, Metric Ofi, Metric Iv, Metric Activity, Metric Delta, Metric Vega);
 
-public sealed record WindowSummary(SummaryWindow Window, int? FromBar, int ToBar, Coverage Coverage, SideSummary? Ce, SideSummary? Pe, DirectionSummary? Direction);
+/// <summary><see cref="Greeks"/> (IV / Delta / Vega percentage changes) is computed from its own two boundaries, so it can exist when the row's other metrics cannot; null only without enough completed bars.</summary>
+public sealed record WindowSummary(SummaryWindow Window, int? FromBar, int ToBar, Coverage Coverage, SideSummary? Ce, SideSummary? Pe, DirectionSummary? Direction, GreekChanges? Greeks = null);
 
 public sealed record GridSummary(GridKind Kind, int Expected, IReadOnlyList<WindowSummary> Rows);
 
@@ -20,7 +21,7 @@ public sealed record GridSummary(GridKind Kind, int Expected, IReadOnlyList<Wind
 /// Pure aggregation of the exact ten contracts of ONE fixed basket over the five windows, for completed bars through <c>endBarSeq</c> only. The same basket (same centre, expiry, tokens) is used for every
 /// window - history is never re-classified by each bar's own centre. Missing rows are integrity gaps (the producer writes a row for every frozen-universe contract in every bar, zero-activity ones included, in one
 /// transaction - docs/MARKET_SUMMARY_METRICS.md section 5), so they are never zero-filled, bridged or substituted: FLOW metrics (volume, strict, enriched, OFI, MicroDev, activity) need a row for EVERY bar of
-/// the window; LEVEL metrics (price, IV, Delta, Vega, OI: end minus start) need only the first and last bar, because the end of bar k equals the start of bar k+1 and the change telescopes across an interior hole.
+/// the window; LEVEL metrics (price, OI: end minus start) need only the first and last bar, because the end of bar k equals the start of bar k+1 and the change telescopes across an interior hole. IV, Delta and Vega changes are per-contract percentages between two exact bar boundaries (<see cref="GreekChangeCalculator"/>).
 /// </summary>
 public static class OptionSummaryCalculator
 {
@@ -46,6 +47,7 @@ public static class OptionSummaryCalculator
             var from = w.Bars is { } n ? endBarSeq - n + 1 : 1;
             if (from < 1) { rows.Add(new(w, null, endBarSeq, Coverage.Insufficient(expected, $"only {endBarSeq} completed bars, {w.Name} needs {w.Bars}"), null, null, null)); continue; }
 
+            var greeks = GreekChangeCalculator.Compute(contracts, history, from, endBarSeq, sessionBaseline: w.Bars is null);
             var ce = new List<ContractWindow>();
             var pe = new List<ContractWindow>();
             var missing = new List<string>();
@@ -62,12 +64,12 @@ public static class OptionSummaryCalculator
 
             var included = ce.Count(x => x.FlowComplete) + pe.Count(x => x.FlowComplete);
             var levelIncluded = ce.Count + pe.Count;
-            if (levelIncluded == 0) { rows.Add(new(w, from, endBarSeq, Coverage.Insufficient(expected, "no contract has every bar of the window", missing), null, null, null)); continue; }
+            if (levelIncluded == 0) { rows.Add(new(w, from, endBarSeq, Coverage.Insufficient(expected, "no contract has every bar of the window", missing), null, null, null, greeks)); continue; }
             var status = included == expected ? CoverageStatus.Full : CoverageStatus.Partial;
-            var cov = new Coverage(included, expected, status, status == CoverageStatus.Full ? "" : "contracts missing rows for the window", missing, levelIncluded, FamilyCounts(ce.Concat(pe)));
-            var ceS = Side(ce);
-            var peS = Side(pe);
-            rows.Add(new(w, from, endBarSeq, cov, ceS, peS, ceS is not null && peS is not null ? Direction(ceS, peS) : null));
+            var cov = new Coverage(included, expected, status, status == CoverageStatus.Full ? "" : "contracts missing rows for the window", missing, levelIncluded, FamilyCounts(ce.Concat(pe), greeks));
+            var ceS = Side(ce, greeks.Iv.Ce.Change, greeks.Delta.Ce.Change, greeks.Vega.Ce.Change);
+            var peS = Side(pe, greeks.Iv.Pe.Change, greeks.Delta.Pe.Change, greeks.Vega.Pe.Change);
+            rows.Add(new(w, from, endBarSeq, cov, ceS, peS, ceS is not null && peS is not null ? Direction(ceS, peS, greeks) : null, greeks));
         }
 
         return new GridSummary(kind, expected, rows);
@@ -75,7 +77,7 @@ public static class OptionSummaryCalculator
 
     public static readonly IReadOnlyList<string> Families = ["Strict", "Enriched", "Price", "Roll", "Oi", "MicroDev", "Ofi", "Iv", "Delta", "Vega", "Activity"];
 
-    static IReadOnlyDictionary<string, int> FamilyCounts(IEnumerable<ContractWindow> cws)
+    static IReadOnlyDictionary<string, int> FamilyCounts(IEnumerable<ContractWindow> cws, GreekChanges greeks)
     {
         var l = cws.ToList();
         static bool Chg(double? s, double? e, Func<double, bool> ok) => s is { } a && e is { } b && double.IsFinite(a) && double.IsFinite(b) && ok(a);
@@ -88,9 +90,9 @@ public static class OptionSummaryCalculator
             ["Oi"] = l.Count(c => c.OiStart is > 0 && c.OiEnd is not null),
             ["MicroDev"] = l.Count(c => c.FlowComplete && c.MdW > 0d),
             ["Ofi"] = l.Count(c => c.FlowComplete && c.OfiNet is not null),
-            ["Iv"] = l.Count(c => Chg(c.IvStart, c.IvEnd, x => x > 0d)),
-            ["Delta"] = l.Count(c => Chg(c.DeltaStart, c.DeltaEnd, x => x != 0d)),
-            ["Vega"] = l.Count(c => Chg(c.VegaStart, c.VegaEnd, x => x != 0d)),
+            ["Iv"] = greeks.Iv.Valid,
+            ["Delta"] = greeks.Delta.Valid,
+            ["Vega"] = greeks.Vega.Valid,
             ["Activity"] = l.Count(c => c.FlowComplete && c.ActivityRate is not null),
         };
     }
@@ -102,7 +104,7 @@ public static class OptionSummaryCalculator
         public long Qty, StrictDelta, EnrichedDelta, EnrichedTotal;
         public long? OfiNet, OfiGross;
         public double MdNum, TobNum, MdW;
-        public double? PriceStart, PriceEnd, IvStart, IvEnd, DeltaStart, DeltaEnd, VegaStart, VegaEnd;
+        public double? PriceStart, PriceEnd, IvEnd, DeltaEnd, VegaEnd;
         public long? OiStart, OiEnd;
         public double ActQty, ActDur;
         public double RollSum, RollStartSum;
@@ -146,9 +148,7 @@ public static class OptionSummaryCalculator
             }
 
             cw.PriceStart = first!.PriceStart; cw.PriceEnd = last!.PriceEnd;
-            cw.IvStart = first.IvStart; cw.IvEnd = last.IvEnd;
-            cw.DeltaStart = first.DeltaStart; cw.DeltaEnd = last.DeltaEnd;
-            cw.VegaStart = first.VegaStart; cw.VegaEnd = last.VegaEnd;
+            cw.IvEnd = last.IvEnd; cw.DeltaEnd = last.DeltaEnd; cw.VegaEnd = last.VegaEnd;       // levels only; the Greek changes have their own boundaries (GreekChangeCalculator)
             cw.OiStart = first.OiStart; cw.OiEnd = last.OiEnd;
             return cw;
         }
@@ -166,7 +166,7 @@ public static class OptionSummaryCalculator
 
     // ---- side aggregation (cross-contract) ------------------------------------------------------------------------------------------------------------------------------------------
 
-    static SideSummary? Side(List<ContractWindow> all)
+    static SideSummary? Side(List<ContractWindow> all, Metric iv, Metric delta, Metric vega)
     {
         if (all.Count == 0) return null;
         var cs = all.Where(c => c.FlowComplete).ToList();      // flow metrics: only contracts with every bar of the window
@@ -183,9 +183,6 @@ public static class OptionSummaryCalculator
 
         // level metrics (start -> end) and Roll use every contract that has the window's first and last bar
         var price = Change(all, c => c.PriceStart, c => c.PriceEnd, start => start > 0d);
-        var iv = Change(all, c => c.IvStart, c => c.IvEnd, start => start > 0d);
-        var delta = Change(all, c => c.DeltaStart, c => c.DeltaEnd, start => start != 0d);
-        var vega = Change(all, c => c.VegaStart, c => c.VegaEnd, start => start != 0d);
 
         var rollC = all.Where(c => c.RollN > 0).ToList();
         var roll = rollC.Count == 0 ? Metric.None : new Metric(rollC.Average(c => c.RollSum / c.RollN), rollC.Sum(c => c.RollSum), rollC.Sum(c => c.RollStartSum));
@@ -220,22 +217,22 @@ public static class OptionSummaryCalculator
 
     // ---- direction ------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-    static DirectionSummary Direction(SideSummary ce, SideSummary pe) => new(
+    static DirectionSummary Direction(SideSummary ce, SideSummary pe, GreekChanges greeks) => new(
         Price: Dir(ce.Price, pe.Price, 1d), Roll: Dir(ce.Roll, pe.Roll, 1d),
         Strict: Dir(ce.Strict, pe.Strict, 1d), Enriched: Dir(ce.Enriched, pe.Enriched, 1d),
         Oi: Dir(ce.Oi, pe.Oi, -1d),
         MicroDev: MicroDir(ce.MicroDev, pe.MicroDev),
         Ofi: Dir(ce.Ofi, pe.Ofi, 1d),
-        Iv: Dir(ce.Iv, pe.Iv, 1d, 2d),
+        Iv: greeks.Iv.Direction,
         Activity: ce.Activity is { } a && pe.Activity is { } b ? new Metric(a - b, a - b, a + b) : Metric.None,
-        Delta: Dir(ce.Delta, pe.Delta, 1d, 2d), Vega: Dir(ce.Vega, pe.Vega, 1d, 2d));
+        Delta: greeks.Delta.Direction, Vega: greeks.Vega.Direction);
 
-    /// <summary>sign × (CE − PE); ratio numerator sign × (ΣCE − ΣPE) over the combined denominator (÷ <paramref name="denDivisor"/>, 2 for IV / Greeks = the existing average-start convention).</summary>
-    static Metric Dir(Metric ce, Metric pe, double sign, double denDivisor = 1d)
+    /// <summary>sign × (CE − PE); ratio numerator sign × (ΣCE − ΣPE) over the combined denominator.</summary>
+    static Metric Dir(Metric ce, Metric pe, double sign)
     {
         if (ce.Raw is not { } c || pe.Raw is not { } p) return Metric.None;
         var raw = sign * (c - p);
-        return ce.Num is { } cn && pe.Num is { } pn && ce.Den is > 0d && pe.Den is > 0d ? new Metric(raw, sign * (cn - pn), (ce.Den.Value + pe.Den.Value) / denDivisor) : new Metric(raw);
+        return ce.Num is { } cn && pe.Num is { } pn && ce.Den is > 0d && pe.Den is > 0d ? new Metric(raw, sign * (cn - pn), ce.Den.Value + pe.Den.Value) : new Metric(raw);
     }
 
     /// <summary>MicroDev = (Spread/2)·TOB, so the dimensionless ratio is TOB·100 (time-weighted); direction ratio = (CE TOB − PE TOB)/2·100.</summary>

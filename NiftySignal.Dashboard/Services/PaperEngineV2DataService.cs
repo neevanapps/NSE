@@ -19,8 +19,11 @@ public sealed class PaperEngineV2DataService : IDisposable
     SchemaVerdict? _schema;
     DateTimeOffset _schemaAt;
 
-    public PaperEngineV2DataService(string connectionString)
+    readonly PollingFailureLogger? _failures;
+
+    public PaperEngineV2DataService(string connectionString, PollingFailureLogger? failures = null)
     {
+        _failures = failures;
         var b = new NpgsqlConnectionStringBuilder(connectionString) { Options = "-c default_transaction_read_only=on -c statement_timeout=5000", ApplicationName = "niftysignal-dashboard-v2-readonly", MaxPoolSize = 4 };
         _db = NpgsqlDataSource.Create(b.ConnectionString);
         _events = new PostgresEventStore(_db);
@@ -52,6 +55,7 @@ public sealed class PaperEngineV2DataService : IDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            _failures?.Report("PaperEngineV2DataService.Home", ex, $"V2 ledger, trade date {day:yyyy-MM-dd}");
             return V2HomeView.Unavailable(now, day, $"the V2 ledger could not be read ({ex.GetType().Name})");
         }
     }
@@ -108,6 +112,7 @@ public sealed class PaperEngineV2DataService : IDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            _failures?.Report("PaperEngineV2DataService.Opportunities", ex, $"opportunity log, trade date {day:yyyy-MM-dd}");
             return V2OpportunityView.Unavailable(day, $"the opportunity log could not be read ({ex.GetType().Name})");
         }
     }
@@ -162,6 +167,7 @@ public sealed class PaperEngineV2DataService : IDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            _failures?.Report("PaperEngineV2DataService.LiveMarks", ex, $"live marks, trade date {day:yyyy-MM-dd}");
             return V2LiveMarksView.Unavailable(V2PublisherState.Unreachable, $"live marks could not be read ({ex.GetType().Name})", day, now);
         }
     }
@@ -193,6 +199,7 @@ public sealed class PaperEngineV2DataService : IDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            _failures?.Report("PaperEngineV2DataService.Positions", ex, "execution state");
             return PaperPositionsView.Unavailable(now, $"the execution state could not be read ({ex.GetType().Name}): positions are not known");
         }
     }

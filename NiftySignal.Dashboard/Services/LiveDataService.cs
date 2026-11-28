@@ -50,6 +50,7 @@ public sealed class LiveDataService : IDisposable
     readonly FlatTradeAuthClient _authClient;
     readonly ILogger<LiveDataService> _logger;
     readonly Timer _timer;
+    readonly DashboardClock _clock;
     readonly Lock _lock = new();
     int _pollInProgress;
 
@@ -175,16 +176,20 @@ public sealed class LiveDataService : IDisposable
         IDbContextFactory<NiftySignalDbContext> dbFactory,
         FlatTradeAuthClient authClient,
         IOptionsMonitor<PricingOptions> pricingOptions,
-        ILogger<LiveDataService> logger)
-        : this(dbFactory, authClient, pricingOptions, logger, true) { }
+        ILogger<LiveDataService> logger,
+        DashboardClock? clock = null)
+        : this(dbFactory, authClient, pricingOptions, logger, true, clock) { }
 
     internal LiveDataService(
         IDbContextFactory<NiftySignalDbContext> dbFactory,
         FlatTradeAuthClient authClient,
         IOptionsMonitor<PricingOptions> pricingOptions,
         ILogger<LiveDataService> logger,
-        bool startPolling)
+        bool startPolling,
+        DashboardClock? clock = null)
     {
+        _clock = clock ?? DashboardClock.Live;
+        if (_clock is ReplayDashboardClock replayClock) replayClock.Rewound += ResetQuotes;
         _dbFactory = dbFactory;
         _authClient = authClient;
         _pricingOptions = pricingOptions;
@@ -274,6 +279,11 @@ public sealed class LiveDataService : IDisposable
             return true; // already subscribed and showing live data
         }
 
+        if (_clock.IsReplay)
+        {
+            return false; // a replay has only the recorded instruments; the broker is never asked
+        }
+
         await using var db = await _dbFactory.CreateDbContextAsync();
         var session = await db.FlatTradeSessions.FindAsync(FlatTradeSession.SingletonId);
         if (session?.Token is null || !session.IsValidAt(DateTimeOffset.UtcNow))
@@ -281,7 +291,7 @@ public sealed class LiveDataService : IDisposable
             return false;
         }
 
-        var today = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(5.5)).Date);
+        var today = DateOnly.FromDateTime(_clock.UtcNow.ToOffset(TimeSpan.FromHours(5.5)).Date);
         var anchor = await db.Instruments
             .Where(i => i.AsOfDate == today && i.Underlying == "NIFTY" && i.InstrumentType == InstrumentType.Option)
             .OrderBy(i => i.ExpiryDate)
@@ -332,6 +342,17 @@ public sealed class LiveDataService : IDisposable
         return true;
     }
 
+    /// <summary>Replay restarted at an earlier instant: quotes held from later simulated times would otherwise win over the replayed ones.</summary>
+    void ResetQuotes()
+    {
+        lock (_lock)
+        {
+            _quoteDay = null;
+            _quickQuotes.Clear(); _quoteReceivedAtByToken.Clear();
+            SpotLtp = FutureLtp = VixLtp = SpotChange = FutureChange = VixChange = null;
+        }
+    }
+
     async Task PollAsync()
     {
         try
@@ -340,7 +361,7 @@ public sealed class LiveDataService : IDisposable
 
             var latestTick = await db.Ticks.OrderByDescending(t => t.ReceivedAt).Select(t => (DateTimeOffset?)t.ReceivedAt).FirstOrDefaultAsync();
             LastTickAt = latestTick ?? DateTimeOffset.MinValue;
-            Connection = latestTick is { } lt && DateTimeOffset.UtcNow - lt < StaleAfter
+            Connection = latestTick is { } lt && _clock.UtcNow - lt < StaleAfter
                 ? ConnectionStatus.Connected
                 : latestTick is null ? ConnectionStatus.Disconnected : ConnectionStatus.Reconnecting;
 
@@ -460,7 +481,7 @@ public sealed class LiveDataService : IDisposable
     /// </summary>
     async Task RefreshTokenRolesAsync(NiftySignalDbContext db)
     {
-        var today = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(5.5)).Date);
+        var today = DateOnly.FromDateTime(_clock.UtcNow.ToOffset(TimeSpan.FromHours(5.5)).Date);
 
         var instruments = await db.Instruments
             .Where(i => i.AsOfDate == today && i.Underlying == "NIFTY" && (i.InstrumentType == InstrumentType.Option || i.InstrumentType == InstrumentType.Future || i.InstrumentType == InstrumentType.Index || i.InstrumentType == InstrumentType.Vix))
@@ -638,7 +659,7 @@ public sealed class LiveDataService : IDisposable
 
     async Task<List<OptionChainRow>> BuildOptionChainAsync(NiftySignalDbContext db)
     {
-        var today = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(5.5)).Date);
+        var today = DateOnly.FromDateTime(_clock.UtcNow.ToOffset(TimeSpan.FromHours(5.5)).Date);
 
         var instruments = await db.Instruments
             .Where(i => i.AsOfDate == today && i.Underlying == "NIFTY" && i.InstrumentType == InstrumentType.Option)
@@ -676,7 +697,7 @@ public sealed class LiveDataService : IDisposable
         // with no lower bound in the query, that silently fell back to yesterday's closing OI.
         // The floor means those first 30 minutes correctly find no row (OiChangePct's existing
         // "no prior tick" default of 0%) instead of a real-looking but cross-day number.
-        var oiLookbackCutoff = DateTimeOffset.UtcNow.AddMinutes(-30);
+        var oiLookbackCutoff = _clock.UtcNow.AddMinutes(-30);
         var oi30MinAgoTicks = await LatestTicksAtOrBeforeAsync(db, tokens, todayIstMidnightUtc, oiLookbackCutoff);
         var oi30MinAgoByToken = oi30MinAgoTicks.ToDictionary(t => t.Token, t => t.OpenInterest);
 
@@ -718,7 +739,7 @@ public sealed class LiveDataService : IDisposable
         var yearsToExpiry = instruments
             .Select(i => i.ExpiryDate!.Value)
             .Distinct()
-            .ToDictionary(e => e, e => TimeToExpiry.YearsUntilExpiry(e, DateTimeOffset.UtcNow));
+            .ToDictionary(e => e, e => TimeToExpiry.YearsUntilExpiry(e, _clock.UtcNow));
 
         // Synthetic forward per expiry via put-call parity (2026-09-07) -- replaces spotLtp as
         // the Black-Scholes underlying below. Neither spot nor a tracked future is the right
@@ -1076,8 +1097,8 @@ public sealed class LiveDataService : IDisposable
     /// could pull in yesterday's tail-end snapshots. Same IST-midnight boundary
     /// MarketDataIngestionWorker.SeedEngineHistoryAsync already uses on the Host side.
     /// </summary>
-    static DateTimeOffset TodayIstMidnightUtc() =>
-        new DateTimeOffset(DateTimeOffset.UtcNow.ToIst().Date, IstTime.Offset).ToUniversalTime();
+    DateTimeOffset TodayIstMidnightUtc() =>
+        new DateTimeOffset(_clock.UtcNow.ToIst().Date, IstTime.Offset).ToUniversalTime();
 
     // 91-day T-bill proxy -- same starting value as LiveFeatureEngine (plan 4.1).
     // Audit finding F21 fixed (2026-09-09): was a hardcoded const duplicated identically in

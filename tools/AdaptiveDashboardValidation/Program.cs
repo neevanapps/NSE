@@ -123,8 +123,6 @@ try {
     await Expect(page.Locator(".adaptive-table[data-grid='options-compact'] thead th")).ToHaveTextAsync(new[] { "Seq","End IST","Center","Roll?",
         "CE ΔPx","PE ΔPx","CE Roll ΔPx","PE Roll ΔPx","CE Strict Δ","PE Strict Δ","CE Enriched Δ","PE Enriched Δ","CE Roll Strict","PE Roll Strict",
         "CE OI Δ","PE OI Δ","CE Position","PE Position","CE ΔIV","PE ΔIV","IV Skew","Vol PCR","Roll Vol PCR" });
-    await Expect(page.Locator(".adaptive-table[data-grid='residual-compact'] thead th")).ToHaveTextAsync(new[] { "Seq","End IST","Future Δ09:30",
-        "CE Res %","CE Res Δ%","PE Res %","PE Res Δ%","Directional Res %","Adjacent Directional Res Δ","Straddle Res %","Direction","Relation","Quote Age" });
     await Expect(page.Locator(".adaptive-table[data-grid='options-compact'] tbody tr").First.Locator("td").Nth(2)).ToHaveTextAsync("23000");
     // Options sidecar (adaptive_options_supplemental_bars) values shown in the compact options grid; residual deltas are adjacent-bar and need no table.
     var optionsFirst=page.Locator(".adaptive-table[data-grid='options-compact'] tbody tr").First.Locator("td");
@@ -132,10 +130,6 @@ try {
     await Expect(optionsFirst.Nth(16)).ToHaveTextAsync("CallLongBuild"); await Expect(optionsFirst.Nth(17)).ToHaveTextAsync("PutShortCover");
     await Expect(optionsFirst.Nth(18)).ToHaveTextAsync("+1.50"); await Expect(optionsFirst.Nth(19)).ToHaveTextAsync("-0.50");
     await Expect(optionsFirst.Nth(20)).ToHaveTextAsync("+0.75"); await Expect(optionsFirst.Nth(21)).ToHaveTextAsync("0.90"); await Expect(optionsFirst.Nth(22)).ToHaveTextAsync("1.20");
-    var residualFirst=page.Locator(".adaptive-table[data-grid='residual-compact'] tbody tr").First.Locator("td");
-    await Expect(residualFirst.Nth(4)).ToHaveTextAsync("0.00%");   // CE Res Δ%: bar 19 is valid, so the adjacent delta exists
-    await Expect(residualFirst.Nth(8)).ToHaveTextAsync("0.00%");   // Adjacent Directional Res Δ
-    await Expect(residualFirst.Nth(9)).ToHaveTextAsync("—");       // Straddle Res %: this fixture has no frozen anchor baselines
     // Deployment-order safety: a Dashboard that starts before the Host migrated has no sidecar table; the panel must still render, with the sidecar values unavailable.
     await db.Database.ExecuteSqlRawAsync("ALTER TABLE adaptive_basis_supplemental_bars RENAME TO adaptive_basis_supplemental_bars_hidden");
     await db.Database.ExecuteSqlRawAsync("ALTER TABLE adaptive_futures_supplemental_bars RENAME TO adaptive_futures_supplemental_bars_hidden");

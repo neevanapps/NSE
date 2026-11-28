@@ -15,6 +15,7 @@ using NiftySignal.Persistence;
 using NiftySignal.VolumeBarData;
 using Npgsql;
 using NiftySignal.Notifications;
+using Serilog;
 
 Environment.SetEnvironmentVariable("PLAYWRIGHT_BROWSERS_PATH", Path.Combine(AppContext.BaseDirectory, ".playwright-browsers"));
 if (args.Contains("--install-screenshot-browser"))
@@ -36,11 +37,24 @@ if (args.Contains("--install-screenshot-browser"))
 // bit us (Serilog's file sink).
 Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
+Log.Logger = new LoggerConfiguration().MinimumLevel.Information().WriteTo.Console()
+    // keeps a failure that happens before the host is configured (a Windows service has no console)
+    .WriteTo.File("logs/niftysignal-dashboard-startup-.log", rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30)
+    .CreateBootstrapLogger();
+// records a crash on any thread; it does not handle it: the process still terminates
+AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+{
+    Log.Fatal(e.ExceptionObject as Exception, "NiftySignalDashboard unhandled exception (terminating: {Terminating})", e.IsTerminating);
+    if (e.IsTerminating) Log.CloseAndFlush();
+};
+
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
 
 builder.Services.AddWindowsService(options => options.ServiceName = "NiftySignalDashboard");
+// the same daily rolling file logging as the other three services (levels and path: the "Serilog" section)
+builder.Services.AddSerilog((services, configuration) => configuration.ReadFrom.Configuration(builder.Configuration).ReadFrom.Services(services).Enrich.FromLogContext());
 
 // Add services to the container.
 builder.Services.AddRazorComponents()
@@ -49,6 +63,9 @@ builder.Services.AddRazorComponents()
 // Host -> Dashboard live push (see Hubs/MarketDataHub.cs). Browsers never connect to this
 // hub directly -- only Host does, as a SignalR client.
 builder.Services.AddSignalR();
+
+// Historical market replay (Replay:Enabled, off by default): a simulated clock for the live pages, over the replay's own scratch databases only. Refuses to start on anything else.
+var replay = ReplayMode.Register(builder.Services, builder.Configuration);
 
 // Factory, not AddDbContext: Blazor Server runs sibling components' OnInitializedAsync
 // concurrently within one circuit, and they'd otherwise share one scoped DbContext
@@ -61,7 +78,7 @@ builder.Services.AddDbContextFactory<NiftySignalDbContext>(options =>
 // read-only, so this process cannot change the ledger even by mistake. There is no write path and no broker/order code behind this registration.
 {
     var paperLiveConnection = builder.Configuration.GetConnectionString("TradingPaperLive");
-    if (!string.IsNullOrWhiteSpace(paperLiveConnection))
+    if (!replay && !string.IsNullOrWhiteSpace(paperLiveConnection))        // the replay ledger holds only the pev2 schema
     {
         var readOnly = new NpgsqlConnectionStringBuilder(paperLiveConnection) { Options = "-c default_transaction_read_only=on" }.ConnectionString;
         builder.Services.AddDbContextFactory<NiftySignal.Trading.Data.TradingDbContext>(options =>
@@ -72,7 +89,7 @@ builder.Services.AddDbContextFactory<NiftySignalDbContext>(options =>
 // Read-only view of the NPT1 M1 producer's own schema (npt1m1) on the same paper-live database: stream health only; absent or unreadable it simply shows nothing.
 {
     var paperLiveConnection = builder.Configuration.GetConnectionString("TradingPaperLive");
-    if (!string.IsNullOrWhiteSpace(paperLiveConnection))
+    if (!replay && !string.IsNullOrWhiteSpace(paperLiveConnection))
     {
         var readOnly = new NpgsqlConnectionStringBuilder(paperLiveConnection) { Options = "-c default_transaction_read_only=on" }.ConnectionString;
         builder.Services.AddDbContextFactory<NiftySignal.Npt1M1.Data.Npt1M1DbContext>(options =>
@@ -84,11 +101,11 @@ builder.Services.AddDbContextFactory<NiftySignalDbContext>(options =>
 {
     var v2Connection = builder.Configuration.GetConnectionString("TradingPaperLive");
     if (!string.IsNullOrWhiteSpace(v2Connection))
-        builder.Services.AddSingleton(new PaperEngineV2DataService(v2Connection));
+        builder.Services.AddSingleton(sp => new PaperEngineV2DataService(v2Connection, sp.GetService<PollingFailureLogger>()));
 }
 
 builder.Services.AddSingleton<Npt1LiveQuotes>();
-builder.Services.AddSingleton(sp => new PaperLiveDataService(sp.GetService<IDbContextFactory<NiftySignal.Trading.Data.TradingDbContext>>(), null, sp.GetService<IDbContextFactory<NiftySignal.Npt1M1.Data.Npt1M1DbContext>>()));
+builder.Services.AddSingleton(sp => new PaperLiveDataService(sp.GetService<IDbContextFactory<NiftySignal.Trading.Data.TradingDbContext>>(), null, sp.GetService<IDbContextFactory<NiftySignal.Npt1M1.Data.Npt1M1DbContext>>(), sp.GetService<PollingFailureLogger>()));
 
 // Phase F of docs/LIVE_PARITY_PLAN.md: same separate-database override NiftySignal.Host's own
 // VolumeBarDbContext registration already uses (see NiftySignal.Host/Program.cs) -- same
@@ -120,7 +137,8 @@ builder.Services.AddDbContextFactory<AdaptiveObserverDbContext>(options =>
 
 builder.Services.Configure<FlatTradeOptions>(builder.Configuration.GetSection(FlatTradeOptions.SectionName));
 builder.Services.Configure<PricingOptions>(builder.Configuration.GetSection(PricingOptions.SectionName));
-builder.Services.AddHttpClient<FlatTradeAuthClient>();
+var flatTradeClient = builder.Services.AddHttpClient<FlatTradeAuthClient>();
+if (replay) flatTradeClient.ConfigurePrimaryHttpMessageHandler(() => new ReplayBlockedHandler());
 
 builder.Services.AddSingleton<LiveDataService>();
 builder.Services.AddSingleton<AdaptiveObserverDataService>();
@@ -162,7 +180,7 @@ builder.Services.AddSingleton(sp => new ObserverHealthMonitor(
     new TelegramTextSender(new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) }) { Timeout = TimeSpan.FromSeconds(15) },
         sp.GetRequiredService<IOptions<TelegramOptions>>()),
     sp.GetRequiredService<IOptions<ObserverHealthOptions>>(),
-    sp.GetRequiredService<TimeProvider>(),
+    sp.GetService<ReplayDashboardClock>()?.AsTimeProvider ?? sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILogger<ObserverHealthMonitor>>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ObserverHealthMonitor>());
 
@@ -176,7 +194,7 @@ builder.Services.AddSingleton(sp =>
         new TelegramTextSender(new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) }) { Timeout = TimeSpan.FromSeconds(15) },
             sp.GetRequiredService<IOptions<TelegramOptions>>()),
         sp.GetRequiredService<IOptions<ExecutionHealthOptions>>(),
-        sp.GetRequiredService<TimeProvider>(),
+        sp.GetService<ReplayDashboardClock>()?.AsTimeProvider ?? sp.GetRequiredService<TimeProvider>(),
         sp.GetRequiredService<ILogger<ExecutionHealthMonitor>>());
 });
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ExecutionHealthMonitor>());
@@ -278,4 +296,13 @@ catch (OperationCanceledException)
     // arrives while the host is still mid-shutdown -- benign (the service does stop cleanly
     // immediately after), but otherwise escapes as an unhandled exception and gets logged as
     // an Application Error / WER crash in Event Viewer on every single stop.
+}
+catch (Exception ex)
+{
+    Log.Fatal(ex, "NiftySignalDashboard terminated unexpectedly");
+    throw;
+}
+finally
+{
+    Log.CloseAndFlush();
 }

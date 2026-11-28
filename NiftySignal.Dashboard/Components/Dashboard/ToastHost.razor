@@ -53,6 +53,7 @@
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            Paper.LogReadFailure("ToastHost.Trades", ex, "trade notifications are skipped until the ledger reads again");
         }
     }
 

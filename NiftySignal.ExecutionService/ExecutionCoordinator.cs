@@ -57,6 +57,11 @@ public sealed class ExecutionCoordinator(
     long? _boardSession;
     LiveMarkPublisher? _marks;
     CommittedOpportunities? _opportunities;
+    readonly DecisionLog _decisions = new(log, clock, strategies);
+    readonly FailureEpisode _opportunityFailures = new(log, clock, "Opportunity log insert", "The ledger and the simulation are unaffected; the decision is in this log file.");
+    int _unassembledBar, _unacceptedBar;
+    DateTimeOffset? _progressThrough;
+    int? _observerBar;
 
     public ExecutionSnapshot? Snapshot { get; private set; }
 
@@ -87,7 +92,12 @@ public sealed class ExecutionCoordinator(
 
     async Task CycleAsync(CancellationToken ct)
     {
-        if (_ownership is not null && !await _ownership.IsHeldAsync(ct)) await ReleaseAsync();
+        if (_ownership is not null && !await _ownership.IsHeldAsync(ct))
+        {
+            log?.LogWarning("Execution ownership (epoch {Epoch}) is no longer held: the engine is released and ownership is requested again.", _epoch);
+            await ReleaseAsync();
+        }
+
         if (_ownership is null && !await TakeOwnershipAsync(ct)) return;
 
         var now = clock.GetUtcNow();
@@ -122,6 +132,7 @@ public sealed class ExecutionCoordinator(
             while (_unprocessed.TryPeek(out var oldest, out _) && oldest <= through) _unprocessed.Dequeue();
 
         var observer = read.Observer;
+        (_progressThrough, _observerBar) = (observer.ProcessedThroughUtc, observer.LastCompletedBarSeq);
         _notLiveSince = observer is { SessionExists: true, Status: AdaptiveRuntimeStatus.Live } ? null : _notLiveSince ?? clock.GetUtcNow();
 
         if (_session is { } session)
@@ -190,6 +201,7 @@ public sealed class ExecutionCoordinator(
     {
         _day = today; _engine = null; _session = null; _board = null; _boardSession = null; _vix = null; _marketDataAt = null; _notLiveSince = null;
         _quotes.Clear(); _averages.Clear(); _exitSince.Clear();
+        _unassembledBar = _unacceptedBar = 0; _decisions.Reset();
         ResetProgress();
     }
 
@@ -255,9 +267,16 @@ public sealed class ExecutionCoordinator(
             {
                 if (_failedBar != bar.BarSeq) { _failedBar = bar.BarSeq; _failedAttempts = 0; }
                 _frameProblem = $"bar {bar.BarSeq} cannot be assembled: {problem}";
+                if (_unassembledBar != bar.BarSeq)
+                {
+                    _unassembledBar = bar.BarSeq;
+                    log?.LogWarning("Bar {Bar} of session {SessionId} cannot be assembled yet (attempt {Attempt} of {Attempts}): {Problem}", bar.BarSeq, session.SessionId, _failedAttempts + 1, options.FrameBuildAttempts, problem);
+                }
+
                 if (++_failedAttempts < options.FrameBuildAttempts) return;
                 log?.LogError("Skipping bar {Bar} after {Attempts} attempts: {Problem}. It is a gap; entries stay blocked until clean bars resume.", bar.BarSeq, _failedAttempts, problem);
                 _skippedThrough = bar.BarSeq;
+                _decisions.NotEvaluated(session.SessionId, bar.BarSeq, $"evaluation skipped: the frame could not be assembled: {problem}");
                 continue;
             }
 
@@ -265,8 +284,12 @@ public sealed class ExecutionCoordinator(
             _consumer ??= NewConsumer();
             _capture.Next = null;
             await _consumer.HandleAsync(frame, ct);
-            if (_consumer.Status.Faulted) throw new InvalidOperationException("frame consumer faulted: " + _consumer.Status.FaultMessage);
-            if (_capture.Next is not { } accepted) continue;
+            if (_consumer.Status.Faulted) throw new InvalidOperationException($"frame consumer faulted at bar {bar.BarSeq} of session {session.SessionId}: {_consumer.Status.FaultMessage}", _consumer.Fault);
+            if (_capture.Next is not { } accepted)
+            {
+                if (_unacceptedBar != bar.BarSeq) { _unacceptedBar = bar.BarSeq; _decisions.NotEvaluated(session.SessionId, bar.BarSeq, "evaluation skipped: the frame consumer did not accept the bar (repeat or out of sequence)"); }
+                continue;
+            }
 
             // the references include the basket centre so that an intent created by this very bar has its contract average
             var centre = accepted.Frame.Basket.Slots.Where(s => s.Offset == 0 && s.Token is not null).Select(s => s.Token!);
@@ -283,20 +306,27 @@ public sealed class ExecutionCoordinator(
         _opportunities?.Discard();
         var (changed, events) = _engine!.Step(input);
         // every bar is journaled: the replayed previous-frame link and sequence must match the live ones
-        if (!changed && input.Frame is null) { _opportunities?.Flush(); return; }
+        if (!changed && input.Frame is null) { Committed(input); return; }
         var queued = new List<(string, string, PaperEvent, string)>();
         foreach (var e in events)
             if (AlertFormatter.ClassOf(e) is { } c && options.Alerts.Enabled(c))
                 queued.Add((AlertFormatter.AlertId(e, c), c.ToString(), e, AlertFormatter.Format(e, VersionOf(e.StrategyId), EntryContextLookup.Resolve(db, e))));
         if (beforeCommit is not null) await beforeCommit(ct);
         await _store.CommitAsync(Owner, input, events, queued, ct);
-        _opportunities?.Flush();
+        Committed(input);
         // the detailed trade commentary: one structured line per committed ledger event (the Dashboard shows positions and totals only)
         foreach (var e in events)
             log?.LogInformation("Paper ledger {Kind} {StrategyId} bar {BarSeq} at {At}: {EventJson}", e.Kind, e.StrategyId, e.BarSeq, e.At, EventSerializer.Serialize(e));
         // failures are also sent directly, whatever the outbox opt-ins are
         foreach (var e in events)
             if (e is LiquidationFailed or StrategyFaulted or PositionUnresolved) alerts.Raise(AlertFormatter.Format(e, VersionOf(e.StrategyId)));
+    }
+
+    /// <summary>After the input is durable (or needed no commit): the held opportunity rows go to their table and the decision lines to the log file.</summary>
+    void Committed(ExecutionInput input)
+    {
+        var records = _opportunities?.Flush() ?? [];
+        _decisions.Committed(_engine!, input, records, new DecisionLog.Progress(_progressThrough, _unprocessed.TryPeek(out var oldest, out _) ? oldest : null, _observerBar));
     }
 
     ExecutionOwnership Owner => _ownership ?? throw new OwnershipLostException("this instance does not hold the paper ledger");
@@ -317,7 +347,9 @@ public sealed class ExecutionCoordinator(
         // the lot sizes of the frozen session are needed to reproduce the day's orders
         if (page.Count > 0 && _session is null) return;
 
-        var opportunities = await ObservabilitySchema.HasAsync(db, "pev2_opportunities", ct) ? new CommittedOpportunities(new PostgresOpportunityStore(db, clock, Owner)) : null;
+        var installed = await ObservabilitySchema.HasAsync(db, "pev2_opportunities", ct);
+        if (!installed) log?.LogWarning("The opportunity table pev2.pev2_opportunities is not available: opportunity rows are NOT stored in the database; trade decisions are still written to this log file.");
+        var opportunities = new CommittedOpportunities(installed ? new PostgresOpportunityStore(db, clock, Owner) : null, _opportunityFailures);
         var engine = new PaperEngine(strategies, execution, null, opportunities);
         // Of the replayed frames only the sequence guard's memory (bar number and hash) and the newest frame are kept: the day is never held in memory as a whole.
         var hashes = new Dictionary<long, Dictionary<int, string>>();
@@ -343,6 +375,7 @@ public sealed class ExecutionCoordinator(
             {
                 replayed = false;
                 _reconcileDetail = $"the execution journal cannot be replayed: {ex.GetType().Name}: {ex.Message}";
+                log?.LogError(ex, "Journal replay failed for {Day} after {Inputs} inputs (session {SessionId}): entries stay blocked, exits continue.", _day, inputs, _session?.SessionId);
                 continue;
             }
 
@@ -361,6 +394,7 @@ public sealed class ExecutionCoordinator(
             catch (Exception ex) when (IsReplayFailure(ex))
             {
                 _reconcileDetail = $"the execution journal cannot be replayed: {ex.GetType().Name}: {ex.Message}";
+                log?.LogError(ex, "Ledger reconciliation failed for {Day} (session {SessionId}): entries stay blocked, exits continue.", _day, _session?.SessionId);
             }
         }
 
@@ -371,7 +405,8 @@ public sealed class ExecutionCoordinator(
             _consumer.Resume(previous, hashes[s.SessionId]);
         }
 
-        if (opportunities is not null) opportunities.HoldUntilCommit = true;      // replayed inputs were already committed; from here a row follows its input
+        opportunities.HoldUntilCommit = true;      // replayed inputs were already committed; from here a row follows its input
+        _decisions.Reset();
         _opportunities = opportunities;
         _engine = engine;
         _marks = options.LiveMarksEnabled && await ObservabilitySchema.HasAsync(db, "pev2_live_marks", ct)
@@ -436,7 +471,7 @@ public sealed class ExecutionCoordinator(
     /// The opportunity log is written by the engine while it evaluates, before the input is committed. Held back until the commit, so no row describes a decision that was never stored; a stop between the
     /// two loses nothing, because the replay of the committed input writes the same row (idempotent).
     /// </summary>
-    sealed class CommittedOpportunities(IOpportunitySink store) : IOpportunitySink
+    internal sealed class CommittedOpportunities(IOpportunitySink? store, FailureEpisode failures) : IOpportunitySink
     {
         readonly List<OpportunityRecord> _held = [];
 
@@ -444,15 +479,34 @@ public sealed class ExecutionCoordinator(
 
         public void Append(OpportunityRecord record)
         {
-            if (HoldUntilCommit) _held.Add(record); else store.Append(record);
+            if (HoldUntilCommit) _held.Add(record); else Write(record);
         }
 
         public void Discard() => _held.Clear();
 
-        public void Flush()
+        /// <summary>Writes the held rows and returns them. A failed insert never fails the cycle: the input is already committed.</summary>
+        public IReadOnlyList<OpportunityRecord> Flush()
         {
-            foreach (var record in _held) store.Append(record);          // the store contains its own failures
+            if (_held.Count == 0) return [];
+            var rows = _held.ToArray();
             _held.Clear();
+            foreach (var record in rows) Write(record);
+            return rows;
+        }
+
+        void Write(OpportunityRecord record)
+        {
+            if (store is null) return;
+            try
+            {
+                var disabled = (store as PostgresOpportunityStore)?.DisabledReason;
+                store.Append(record);
+                if (disabled is null) failures.Succeeded();
+            }
+            catch (Exception ex)
+            {
+                failures.Failed(ex, $"row {record.OpportunityId}{((store as PostgresOpportunityStore)?.DisabledReason is { } reason ? $"; the store is now disabled: {reason}" : "")}");
+            }
         }
     }
 

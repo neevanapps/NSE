@@ -16,7 +16,7 @@
             {
                 <span class="text-faint quote-asof">pinned as of @AsOfBoundaryText · bar @CaptureBarSeq</span>
             }
-            else if (!_sessionValid) { <span class="badge badge-warn">Session metadata stale — check login</span> }
+            else if (!_sessionValid && !Clock.IsReplay) { <span class="badge badge-warn">Session metadata stale — check login</span> }
         </div>
         @if (CaptureMode && _pinned?.UnavailableReason is { } reason)
         {
@@ -143,6 +143,9 @@
     bool _sessionValid;
 
     bool _disposed;
+    DashboardClock Clock = DashboardClock.Live;       // resolved once: renders driven by timers and pushes never ask the DI scope
+
+    protected override void OnInitialized() => Clock = DashboardClock.From(Services);
 
     // Capture mode (Telegram screenshot): the same component, fed by deterministic as-of data pinned to a
     // completed bar instead of live state. See docs/FUTURES_GRID_PLAN_2026-10-08.md section 18.
@@ -199,17 +202,20 @@
 
     protected override async Task OnInitializedAsync()
     {
+        // Resolved before the first await: the DI scope may already be disposed when a read started here returns.
+        var failures = Services.GetService<PollingFailureLogger>();
+        _progressService = CaptureMode ? null : Services.GetService<AdaptiveBarProgressService>();
         if (CaptureMode)
         {
             try { _pinned = await Services.GetRequiredService<AdaptiveQuoteAsOfService>().LoadAsync(CaptureSessionId, CaptureBarSeq); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { Services.GetService<PollingFailureLogger>()?.Report("PinnedQuoteCapture", ex, $"captureSession={CaptureSessionId}, bar={CaptureBarSeq}"); _pinned = PinnedQuoteSnapshot.Unavailable($"Pinned quote failed ({ex.GetType().Name})."); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { failures?.Report("PinnedQuoteCapture", ex, $"captureSession={CaptureSessionId}, bar={CaptureBarSeq}"); _pinned = PinnedQuoteSnapshot.Unavailable($"Pinned quote failed ({ex.GetType().Name})."); }
             _captureReady = true;
             return;
         }
 
         await RefreshSessionValidityAsync();
+        if (_disposed) return;                  // closed during the first read: start no timer and subscribe to nothing
         SeedSelection();
-        _progressService = Services.GetService<AdaptiveBarProgressService>();
         if (_progressService is not null)
         {
             _progress = _progressService.Current;
@@ -228,7 +234,7 @@
     {
         await using var db = await DbFactory.CreateDbContextAsync();
         var session = await db.FlatTradeSessions.FindAsync(FlatTradeSession.SingletonId);
-        _sessionValid = session?.IsValidAt(DateTimeOffset.UtcNow) ?? false;
+        _sessionValid = session?.IsValidAt(Clock.UtcNow) ?? false;
     }
 
     async Task OnCallStrikeChanged()
@@ -346,10 +352,10 @@
     AdaptiveBarProgressService? _progressService;
     BarProgress? _progress;
 
-    DateTimeOffset _renderedAt = DateTimeOffset.UtcNow;
+    DateTimeOffset _renderedAt;
     Timer? _tick;
 
-    IncompleteBarView Bar { get { _renderedAt = DateTimeOffset.UtcNow; return IncompleteBarView.From(_progress, _renderedAt); } }
+    IncompleteBarView Bar { get { _renderedAt = Clock.UtcNow; return IncompleteBarView.From(_progress, _renderedAt); } }
 
     void OnProgressChanged()
     {

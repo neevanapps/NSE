@@ -90,7 +90,9 @@ public sealed class VerifiedOptionsDepth5
     }
 
     /// <summary>The verified rows of a bar range, in (bar, token) order; every other contract/bar is simply absent (unavailable).</summary>
-    public static async Task<IReadOnlyList<AdaptiveOptionsDepth5Row>> LoadServedRowsAsync(AdaptiveObserverDbContext db, long sessionId, int fromBarSeq, int throughBarSeq, CancellationToken ct, IReadOnlyCollection<string>? tokens = null)
+    /// <param name="withheld">When given, receives every stored row of the range that is NOT served, with the reason (diagnosis only).</param>
+    public static async Task<IReadOnlyList<AdaptiveOptionsDepth5Row>> LoadServedRowsAsync(AdaptiveObserverDbContext db, long sessionId, int fromBarSeq, int throughBarSeq, CancellationToken ct, IReadOnlyCollection<string>? tokens = null,
+        ICollection<(string Token, int BarSeq, string Reason)>? withheld = null)
     {
         var tokenArray = tokens?.ToArray();
         var verified = await LoadAsync(db, sessionId, throughBarSeq, ct);
@@ -108,6 +110,13 @@ public sealed class VerifiedOptionsDepth5
             return [];
         }
 
-        return rows.Where(r => !verified.IsUnverified(r)).ToList();
+        var served = new List<AdaptiveOptionsDepth5Row>(rows.Count);
+        foreach (var row in rows)
+        {
+            if (verified.WithheldReason(row) is { } reason) withheld?.Add((row.Token, row.BarSeq, reason));
+            else served.Add(row);
+        }
+
+        return served;
     }
 }

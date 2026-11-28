@@ -53,6 +53,7 @@ public sealed class ObserverHealthMonitor(
         {
             // One failed read is not an incident; reads failing for longer than the stale limit are.
             _unreadableSince ??= now;
+            // PENDING (weekend acceptance): unthrottled; a database outage logs the full stack about every 5 s. Route through PollingFailureLogger.
             logger.LogWarning(ex, "Observer health read failed.");
             if (now - _unreadableSince < TimeSpan.FromSeconds(options.Value.StaleHeartbeatSeconds)) return;
             readError = ex.GetType().Name;

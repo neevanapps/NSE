@@ -4,6 +4,7 @@
 @using NiftySignal.Persistence
 @inject IDbContextFactory<NiftySignalDbContext> DbFactory
 @inject FlatTradeAuthClient AuthClient
+@inject ILogger<FlatTradeLoginPanel> Log
 
 @if (!IsValidToday)
 {
@@ -89,6 +90,8 @@
         {
             // A bad/expired/reused request_code is an expected, recoverable user error here
             // -- surface it inline rather than letting it crash the Blazor circuit.
+            // the type only: the message and stack of an auth failure may carry the request code or key
+            Log.LogWarning("FlatTrade request-code exchange failed ({ExceptionType}); the user can retry.", ex.GetType().Name);
             _errorMessage = ex.Message;
         }
         finally

@@ -109,6 +109,9 @@ public sealed class FrameConsumer
     int _run;
     bool _faulted, _journalFaulted;
     string? _faultMessage;
+
+    /// <summary>The exception (with stack) that faulted the consumer, for the owner's log; null while healthy.</summary>
+    public Exception? Fault { get; private set; }
     MarketStateFrame? _previous;
     bool _previousUsable;
 
@@ -231,7 +234,7 @@ public sealed class FrameConsumer
         }
         catch (Exception ex)
         {
-            _faulted = true; _faultMessage = $"{ex.GetType().Name}: {ex.Message}";           // contained: the loop stops, frames queue up (and overflow visibly if the queue fills)
+            _faulted = true; _faultMessage = $"{ex.GetType().Name}: {ex.Message}"; Fault = ex;           // contained: the loop stops, frames queue up (and overflow visibly if the queue fills)
         }
     }
 

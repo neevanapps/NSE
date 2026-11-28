@@ -83,7 +83,12 @@ public sealed class ServiceAlerts(ITelegramTextSender? telegram, TimeProvider cl
             try
             {
                 var result = await telegram.SendAsync(message, ct);
-                if (result.Outcome != TelegramDocumentOutcome.Rejected) return;            // an uncertain delivery is not resent
+                if (result.Outcome != TelegramDocumentOutcome.Rejected)            // an uncertain delivery is not resent
+                {
+                    if (result.Outcome != TelegramDocumentOutcome.Sent) log?.LogWarning("Execution alert delivery is uncertain (attempt {Attempt}, not resent): {Error}", attempt, result.Error);
+                    return;
+                }
+
                 log?.LogWarning("Execution alert rejected by Telegram: {Error}", result.Error);
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { log?.LogWarning(ex, "Execution alert could not be sent."); }

@@ -13,7 +13,7 @@ namespace NiftySignal.PaperEngineV2.Runtime;
 /// the Dashboard's Market Summary (v3/v2/v1 per-strike precedence, invalid-sidecar exclusion, as-of VIX with the 60 s freshness limit), pinned at the notice's bar so nothing after it can be read. Read-only.
 /// A missing table or row leaves a coverage gap in the summary; it is never filled from another bar, strike or fabricated value.
 /// </summary>
-public sealed class DbFrameInputSource(Func<AdaptiveObserverDbContext> observerDb, Func<NiftySignalDbContext> sourceDb) : IV2FrameInputSource
+public sealed class DbFrameInputSource(Func<AdaptiveObserverDbContext> observerDb, Func<NiftySignalDbContext> sourceDb, Microsoft.Extensions.Logging.ILogger? log = null) : IV2FrameInputSource
 {
     public async Task<(V2FrameInputs? Inputs, string? Problem)> LoadAsync(V2BarNotice notice, CancellationToken ct)
     {
@@ -91,7 +91,11 @@ public sealed class DbFrameInputSource(Func<AdaptiveObserverDbContext> observerD
                 .Select(x => new VixObservation(x.At, x.Value)).ToList();
             return VixSummaryCalculator.Compute(observations, instants, VixSummaryCalculator.FreshnessLimit);
         }
-        catch (PostgresException) { return null; }
+        catch (PostgresException ex)
+        {
+            if (log is not null) Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(log, ex, "India VIX could not be read for trade date {TradeDate}: the frame reports VIX as unavailable.", tradeDate);
+            return null;
+        }
     }
 
     public const int AverageWindow = 5;

@@ -510,13 +510,11 @@ public sealed class AdaptiveCompactGridTests
         var factory = await SeedGridAsync();
         var html = await LiveRenderAsync(factory);
 
-        Assert.Equal(2, Regex.Matches(html, "<table[ >]").Count);
+        Assert.Single(Regex.Matches(html, "<table[ >]"));
         foreach (var removed in RemovedGrids) Assert.DoesNotContain(removed, html);
         Assert.Equal(["Seq", "End IST", "Center", "Roll?", "CE ΔPx", "PE ΔPx", "CE Roll ΔPx", "PE Roll ΔPx", "CE Strict Δ", "PE Strict Δ",
             "CE Enriched Δ", "PE Enriched Δ", "CE Roll Strict", "PE Roll Strict", "CE OI Δ", "PE OI Δ", "CE Position", "PE Position",
             "CE ΔIV", "PE ΔIV", "IV Skew", "Vol PCR", "Roll Vol PCR"], Headers(html, 0));
-        Assert.Equal(["Seq", "End IST", "Future Δ09:30", "CE Res %", "CE Res Δ%", "PE Res %", "PE Res Δ%", "Directional Res %",
-            "Adjacent Directional Res Δ", "Straddle Res %", "Direction", "Relation", "Quote Age"], Headers(html, 1));
 
         // No columns from later slices, no legacy bridged delta and no diagnostic wide-table headers in the default compact grids.
         foreach (var absent in new[] { "Basis_TW", "Day Vol PCR", "Legacy Bridged", "Strict ratio" })
@@ -573,19 +571,22 @@ public sealed class AdaptiveCompactGridTests
         Assert.DoesNotContain("-400", html);
     }
 
+    /// <summary>The fixed 09:30 residual grid was removed from the Dashboard (2026-11-28). Its rows and anchors are still stored, loaded and averaged exactly as before.</summary>
     [Fact]
-    public async Task CompactResidualGrid_ShowsExistingFieldsOnly_AndExplicitUnavailableRows()
+    public async Task ResidualGrid_IsGone_ButItsStoredRowsAnchorsAndProjectionAreUnchanged()
     {
         var factory = await SeedGridAsync();
         var html = await LiveRenderAsync(factory);
+        Assert.DoesNotContain("residual-compact", html);
+        Assert.DoesNotContain("theoretical residual", html);
+        Assert.DoesNotContain("Residual view", html);
 
-        var rows = FirstRows(html, 1, 4);
-        // Bar 12: the previous bar (11) is unavailable, so every adjacent delta is unavailable even though bar 10 was valid (no bridging).
-        // The straddle value uses the frozen 09:30 baselines (5 CE + 5 PE anchors at 20 each = 200): 100 * (2 + 3) / 200.
-        Assert.Equal(["12", "09:42:00", "+12.50", "+1.25%", "—", "-2.50%", "—", "+3.75%", "—", "+2.50%", "UP", "ALIGN", "0.75"], rows[0]);
-        Assert.Equal(["11", "09:41:00", "Unavailable: fixture diagnostic quote missing"], rows[1]);
-        // Bar 10 follows valid bar 9 with identical readings: adjacent deltas are zero and the identity holds.
-        Assert.Equal(["10", "09:40:00", "+12.50", "+1.25%", "0.00%", "-2.50%", "0.00%", "+3.75%", "0.00%", "+2.50%", "UP", "ALIGN", "0.75"], rows[2]);
+        var (snapshot, _, day) = await DataAsync(factory);
+        Assert.NotEmpty(snapshot.Residuals);
+        Assert.NotEmpty(snapshot.ResidualAnchors);
+        var bar12 = snapshot.Residuals.Single(x => x.BarSeq == 12 && x.Variant == ResidualVariant.AtmPlusMinus2);
+        Assert.Equal((1.25, -2.5, 3.75), ((double)bar12.CEResidualPct, (double)bar12.PEResidualPct, (double)bar12.DirectionalResidualPct));
+        Assert.Equal(3.75, day.ResidualAverage(ResidualVariant.AtmPlusMinus2).DirectionalPct!.Value, 6);
     }
 
     [Fact]
@@ -602,7 +603,7 @@ public sealed class AdaptiveCompactGridTests
         var html = await RenderAsync<AdaptiveObserverPanel>(GridServices(factory), new());
 
         Assert.Contains("Diagnostic view", html);
-        Assert.Equal(2, Regex.Matches(html, "<table[ >]").Count);
+        Assert.Single(Regex.Matches(html, "<table[ >]"));
         Assert.Equal(23, Headers(html, 0).Length);
         Assert.DoesNotContain("Strict ratio", html);                   // diagnostic wide tables are not rendered by default
         Assert.DoesNotContain("Legacy Bridged", html);
@@ -656,15 +657,9 @@ public sealed class AdaptiveCompactGridTests
         Assert.Equal(["30.0 (75.00)", "10.0 (25.00)", "20.0 (50.00)"], Cells(context.Activity, 1));
         Assert.Equal(["—", "—", "—"], Cells(context.Delta, 4));                                                  // the seeded rows carry no Greeks: unavailable, never zero
 
-        // Futures + residual AVG rows, and the legacy moving ATM±2 grid inside the collapsed Diagnostics section.
-        Assert.Contains("data-testid=\"residual-avg\"", html);
+        // The legacy moving ATM±2 grid stays inside the collapsed Diagnostics section.
         var diagnostics = Regex.Match(html, "<details class=\"adaptive-diagnostics.*?</details>", RegexOptions.Singleline).Value;
         Assert.Contains("data-grid=\"options-compact\"", diagnostics);
-        var residualAvg = RowsOf(html, "residual-compact").Single(r => r[0] == "AVG");
-        Assert.Equal("—", residualAvg[10]);                                                               // categorical columns are not averaged
-        Assert.Equal("—", residualAvg[11]);
-        Assert.Equal("+12.50", RatioFormatCompatible(residualAvg[2]));
-
     }
 
 
@@ -872,9 +867,7 @@ public sealed class AdaptiveCompactGridTests
         Assert.DoesNotContain("987654", html);
         Assert.Equal("123 (12.30)", RatioFormat.Cell(day.FuturesAverage().Strict));              // SUM(delta) / SUM(volume) over all 12 bars
 
-        var res = RowsOf(html, "residual-compact");
-        Assert.Equal("12 bars", res.Single(r => r[0] == "DAY AVG")[1]);
-        Assert.Equal("1.25%", res.Single(r => r[0] == "DAY AVG")[3]);                         // bar 11 is unavailable: excluded, NOT averaged in as zero
+        Assert.Equal(1.25, day.ResidualAverage(ResidualVariant.AtmPlusMinus2).CePct!.Value, 6);       // bar 11 is unavailable: excluded, NOT averaged in as zero
     }
 
     [Fact]
@@ -910,11 +903,8 @@ public sealed class AdaptiveCompactGridTests
         Assert.NotEqual(RatioFormat.Cell(day11.FuturesAverage().Strict), RatioFormat.Cell(day12.FuturesAverage().Strict));      // bar 12 appears only in what targets it
         Assert.DoesNotContain(history11.Rows, r => r.BarSeq > 11);
         Assert.DoesNotContain(day11.Fixed!.Rows, r => r.BarSeq > 11);
-        Assert.Equal("11 bars", RowsOf(at11, "residual-compact").Single(r => r[0] == "DAY AVG")[1]);
-        Assert.Equal("12 bars", RowsOf(at12, "residual-compact").Single(r => r[0] == "DAY AVG")[1]);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(at11, "<table(?![^>]*data-grid=\"summary-)[ >]"));      // the residual grid is the only detailed grid
+        Assert.Empty(System.Text.RegularExpressions.Regex.Matches(at11, "<table(?![^>]*data-grid=\"summary-)[ >]"));      // no detailed grid in a capture
         Assert.Equal(4, System.Text.RegularExpressions.Regex.Matches(at11, "<table[^>]*data-grid=\"summary-").Count);                // plus the four Market Summary grids (Futures and the three compact TOTALs)
-        Assert.Contains("data-testid=\"residual-day-avg\"", at11);
         Assert.DoesNotContain("options-compact", at11);
     }
 
@@ -933,14 +923,10 @@ public sealed class AdaptiveCompactGridTests
             await db.SaveChangesAsync();
         }
 
-        var html = await RenderAsync<AdaptiveObserverPanel>(GridServices(factory), new());
-
-        var day = RowsOf(html, "residual-compact").Single(r => r[0] == "DAY AVG");
-        Assert.Equal("12 bars", day[1]);
-        Assert.Equal("+12.50", RatioFormatCompatible(day[2]));                                // only available observations
-        Assert.Equal("1.25%", day[3]);
-        Assert.Equal("—", day[10]);                                                          // categorical Direction / Relation are not aggregated
-        Assert.Equal("—", day[11]);
+        var (_, _, day) = await DataAsync(factory);
+        var average = day.ResidualAverage(ResidualVariant.AtmPlusMinus2);
+        Assert.Equal(12.5, average.FutureChange!.Value, 6);                                    // only available observations
+        Assert.Equal(1.25, average.CePct!.Value, 6);
     }
 
     [Fact]
@@ -990,7 +976,7 @@ public sealed class AdaptiveCompactGridTests
         Assert.Contains("NIFTY RESEARCH SNAPSHOT", html);
         Assert.Contains("Clock: Adaptive v1 (opening-volume estimate)", html);
         foreach (var removed in RemovedGrids) Assert.DoesNotContain(removed, html);
-        Assert.Contains("data-grid=\"residual-compact\"", html);
+        Assert.DoesNotContain("residual-compact", html);
         Assert.DoesNotContain("options-compact", html);                // the moving ATM±2 diagnostics are excluded from captures
         Assert.DoesNotContain("Diagnostic view", html);
         Assert.DoesNotContain("<details", html);
@@ -1091,7 +1077,7 @@ public sealed class AdaptiveCompactGridTests
         var html = await RenderAsync<NiftySignal.Dashboard.Components.Pages.AdaptiveScreenshot>(services, new() { ["JobId"] = jobId });
 
         var subtitle = System.Text.RegularExpressions.Regex.Match(html, "data-testid=\"capture-subtitle\"[^>]*>([^<]*)<").Groups[1].Value;
-        Assert.Equal($"Pinned completed boundary · Futures Summary, TOTAL summaries (ITM-shifted, ATM, OTM-shifted) and CE / PE theoretical residual · live incomplete bar excluded · job {jobId}", subtitle.Trim());
+        Assert.Equal($"Pinned completed boundary · Futures Summary, TOTAL summaries (ITM-shifted, ATM, OTM-shifted) · live incomplete bar excluded · job {jobId}", subtitle.Trim());
         foreach (var obsolete in new[] { "CORE DIRECTION", "OPTION CONTEXT", "FIXED STRIKE HISTORY", "Every row below" })
             Assert.DoesNotContain(obsolete, html);
     }
@@ -1158,9 +1144,6 @@ public sealed class AdaptiveCompactGridTests
         Assert.Empty(events11);                                                                       // historical commentary rows are preserved in the database but never shown
         Assert.DoesNotContain("Commentary", at11, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(4, await (await factory.CreateDbContextAsync()).CommentaryEvents.CountAsync());   // ... and nothing was deleted
-        var rows11 = RowsOf(at11, "residual-compact");
-        Assert.Equal("11", rows11[0][0]);                                                             // the newest displayed row is the target bar, never a later one
-        Assert.DoesNotContain(rows11, r => r[0] == "12");
 
         // bar 12: the center moved to 25050 and the whole grid now describes that ONE strike
         Assert.Contains("data-bar=\"12\"", at12);
@@ -1177,7 +1160,7 @@ public sealed class AdaptiveCompactGridTests
         // The current incomplete bar (quantity, progress, start, staleness) lives only in the sticky live quote; the research panel keeps just the runtime recovery line.
         var factory = await SeedResearchAsync();
         var html = await LiveRenderAsync(factory);
-        Assert.Contains("data-grid=\"residual-compact\"", html);                                           // the live panel really rendered
+        Assert.Contains("data-testid=\"research-header\"", html);                                          // the live panel really rendered
         Assert.DoesNotContain("Current incomplete adaptive bar", html);
         Assert.DoesNotContain("adaptive-current-bar", html);
         Assert.DoesNotContain("adaptive-progress-fill", html);
@@ -1193,12 +1176,12 @@ public sealed class AdaptiveCompactGridTests
             Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "<table[^>]*data-grid=\"" + required + "\""));
         foreach (var testId in AdaptiveScreenshotRenderer.RequiredBlocks)
             Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "data-testid=\"" + testId + "\""));
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "<table(?![^>]*data-grid=\"summary-)[ >]"));          // the residual grid only: no removed or diagnostic table slipped in
+        Assert.Empty(System.Text.RegularExpressions.Regex.Matches(html, "<table(?![^>]*data-grid=\"summary-)[ >]"));           // no removed or diagnostic table slipped in
         Assert.Equal(4, System.Text.RegularExpressions.Regex.Matches(html, "<table[^>]*data-grid=\"summary-").Count);                    // futures summary + the three compact TOTAL summaries (ITM-shifted, ATM, OTM-shifted)
         Assert.Contains("NIFTY RESEARCH SNAPSHOT", html);
-        // The five retained sections appear once each, in order; the removed ATM / ITM / OTM summaries and the old two-table TOTAL are absent; there is no commentary.
+        // The four retained sections appear once each, in order; the removed ATM / ITM / OTM summaries and the old two-table TOTAL are absent; there is no commentary.
         var order = System.Text.RegularExpressions.Regex.Matches(html, "<table[^>]*data-grid=\"([^\"]+)\"").Select(m => m.Groups[1].Value).ToList();
-        Assert.Equal(["summary-futures", "summary-total-itm", "summary-total", "summary-total-otm", "residual-compact"], order);
+        Assert.Equal(["summary-futures", "summary-total-itm", "summary-total", "summary-total-otm"], order);
         Assert.True(AdaptiveScreenshotRenderer.IsExpectedGridSequence(order));
         foreach (var gone in new[] { "ATM SUMMARY", "ITM SUMMARY", "OTM SUMMARY", "summary-atm", "summary-itm", "summary-otm", "summary-total-core", "summary-total-context" })
             Assert.DoesNotContain(gone, html);
@@ -1206,7 +1189,7 @@ public sealed class AdaptiveCompactGridTests
         Assert.Contains("TOTAL SUMMARY", html);
         Assert.DoesNotContain("FIXED STRIKE HISTORY", html);                                               // live-only section: its history grids were removed
         Assert.DoesNotContain("Every row below", html);
-        Assert.Contains("CE / PE theoretical residual — fixed 09:30 diagnostic", html);
+        Assert.DoesNotContain("theoretical residual", html);
         Assert.DoesNotContain("Commentary", html, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("data-testid=\"market-summary-basket\" data-end-bar=\"12\"", html);                       // what the renderer checks against the job's bar
     }

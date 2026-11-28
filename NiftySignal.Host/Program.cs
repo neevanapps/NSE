@@ -25,6 +25,8 @@ Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 Log.Logger = new LoggerConfiguration()
     .MinimumLevel.Information()
     .WriteTo.Console()
+    // keeps a failure that happens before the host is configured (a Windows service has no console)
+    .WriteTo.File("logs/niftysignal-startup-.log", rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30)
     .CreateBootstrapLogger();
 
 try

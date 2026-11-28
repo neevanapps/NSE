@@ -124,6 +124,19 @@ public sealed class StrategyRuntime
 
     Obs? _obs;
 
+    // ---- observation only: nothing below is read by a decision or journaled ----
+
+    /// <summary>What the pending entry intent or order was waiting for at the end of the last step; null when nothing is pending.</summary>
+    public string? WaitReason { get; private set; }
+
+    /// <summary>The full exception (with stack) that faulted this strategy; the journaled event carries only type and message.</summary>
+    public string? FaultDetail { get; private set; }
+
+    /// <summary>Failures to build this strategy's opportunity rows.</summary>
+    public int ClassificationFailures { get; private set; }
+
+    public Exception? LastClassificationError { get; private set; }
+
     /// <summary>Processes one completed bar (the bar-driven form).</summary>
     public void Process(MarketStateFrame frame, MarketStateFrame? previous, FrameDisposition disposition, List<PaperEvent> output, List<OpportunityRecord>? opportunities = null) =>
         Step(ExecutionInput.FromFrame(frame, previous, disposition), output, opportunities);
@@ -147,7 +160,7 @@ public sealed class StrategyRuntime
             if (opportunities is not null)
             {
                 try { Classify(input, output, start, opportunities); }
-                catch (Exception) { /* the opportunity log is observation only: a failure here never reaches the simulation */ }
+                catch (Exception ex) { ClassificationFailures++; LastClassificationError = ex; }   // the opportunity log is observation only: a failure here never reaches the simulation
             }
 
             return _dirty || output.Count > start;
@@ -155,6 +168,7 @@ public sealed class StrategyRuntime
         catch (Exception ex)
         {
             Faulted = true; _pending = null; _waiting = null;
+            FaultDetail = ex.ToString(); WaitReason = null;
             output.Add(new StrategyFaulted($"{_prefix}:{input.SessionId}:{_barSeq}:fault", StrategyId, _config.Identity.Hash, _barSeq, input.Now, $"{ex.GetType().Name}: {ex.Message}"));
             foreach (var p in _positions.Where(p => p.State is PositionState.Open or PositionState.ExitPending))
             {
@@ -359,19 +373,32 @@ public sealed class StrategyRuntime
 
     void AdvanceWaiting(ExecutionInput input, TimeOnly istTime, List<PaperEvent> output)
     {
+        WaitReason = _pending is { } order ? $"order for {order.Token} is waiting for a qualifying fill quote{(order.Obstacle is { } obstacle ? $" (obstacle: {obstacle})" : "")}, expires {order.ExpiresAt:O}" : null;
         if (_waiting is not { } w || _pending is not null) return;
         if (_riskBreached) { CancelWaiting(input, output, "daily loss limit breached"); return; }
         if (_fillsToday >= _config.Risk.MaxDailyTrades) { CancelWaiting(input, output, "max daily trades reached"); return; }
         var open = _positions.Count(p => p.State is PositionState.Open or PositionState.ExitPending);
-        if (open >= _config.MaxConcurrent || Holding(w.Right == OptionRight.Call ? OptionRight.Put : OptionRight.Call)) return;
-        if (!_barAllowsEntries || _entryBlock is not null || istTime >= _options.Times.EntryCutoff || !_strategy.IsEntryTimeAllowed(istTime)) return;
+        if (open >= _config.MaxConcurrent || Holding(w.Right == OptionRight.Call ? OptionRight.Put : OptionRight.Call))
+        { WaitReason = "waiting for the held position to be confirmed closed (pending exit or position limit)"; return; }
+        if (!_barAllowsEntries || _entryBlock is not null || istTime >= _options.Times.EntryCutoff || !_strategy.IsEntryTimeAllowed(istTime))
+        {
+            WaitReason = _entryBlock is { } blocked ? $"entries blocked ({blocked})" : !_barAllowsEntries ? $"entries blocked ({_barBlock})" : "outside the entry window";
+            return;
+        }
 
         if (_config.Timing == EntryTiming.Avg5Pullback)
         {
-            if (w.ReferenceToken is null || !Avg5Met(w.ReferenceToken, input, out _, out _)) return;
+            var mid = 0d; var average = 0d;
+            if (w.ReferenceToken is null || !Avg5Met(w.ReferenceToken, input, out mid, out average))
+            {
+                WaitReason = average > 0d ? $"Avg5 price condition not satisfied: the mid of {w.ReferenceToken} is not below its current average"
+                    : $"Avg5 unavailable for {w.ReferenceToken ?? "(no reference)"}: no fresh coherent reference quote or no average for the latest bar";
+                return;
+            }
             // never retry against the quotes of an order that already ended: both the reference and the contract need a later quote
-            if (w.RetryAfter is { } after && QuoteOf(w.ReferenceToken)!.AvailableAt <= after) return;
-            if (Select(w.Right, input, w.RetryAfter).Best is not { } pick) return;           // no executable contract yet: keep waiting
+            if (w.RetryAfter is { } after && QuoteOf(w.ReferenceToken)!.AvailableAt <= after) { WaitReason = "Avg5 met; waiting for a reference quote newer than the ended order"; return; }
+            var executable = Select(w.Right, input, w.RetryAfter);
+            if (executable.Best is not { } pick) { WaitReason = $"Avg5 met; no executable contract yet ({executable.Reason}: {executable.Why})"; return; }           // keep waiting
             Place(pick, w.Right, input, output, w);
         }
         else
@@ -603,6 +630,7 @@ public sealed class StrategyRuntime
             if (!SpreadOk(q, ex)) { DropOrder(input, output, RejectionReason.SpreadTooWide, $"spread {q.Ask - q.Bid:0.##} at the fill quote exceeds the configured limit", keepIntent: true); return; }
             if (_riskBreached) { DropOrder(input, output, RejectionReason.RiskBreach, "daily loss limit breached before the fill", keepIntent: false); return; }
             if (_fillsToday >= _config.Risk.MaxDailyTrades) { DropOrder(input, output, RejectionReason.RiskBreach, "max daily trades reached before the fill", keepIntent: false); return; }
+            // PENDING (weekend acceptance): fills check Level-1 price only, never displayed quantity (docs/NSE_PAPER_FILL_L1_LIMITATION.md). Needs owner decision.
             var price = (decimal)q.Ask + (decimal)ex.EntrySlippage;
             var fees = _costs!.Compute(TradeSide.Buy, price * it.Quantity).Total;
             var cost = (price * it.Quantity) + fees;
@@ -760,6 +788,7 @@ public sealed class StrategyRuntime
         {
             // no order was placed. An Avg5 intent stays (this is not a terminal condition) and the reason is reported once, not on every quote
             var keep = parent is not null && _config.Timing == EntryTiming.Avg5Pullback;
+            if (keep) WaitReason = $"Avg5 met; no order could be placed ({r.Reason}: {r.Why})";
             if (!keep || parent!.Reported.Add(r.Reason)) Reject(input, output, right, null, r.Reason, r.Why);
             if (parent is not null && !keep) { _waiting = parent; CancelWaiting(input, output, r.Why); }
             return;

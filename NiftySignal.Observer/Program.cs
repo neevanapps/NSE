@@ -12,7 +12,10 @@ using Serilog;
 // A Windows Service starts in C:\Windows\System32: relative paths (logs) are resolved against the exe's folder.
 Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
-Log.Logger = new LoggerConfiguration().MinimumLevel.Information().WriteTo.Console().CreateBootstrapLogger();
+// the file sink here keeps a failure that happens before the host is configured (a Windows service has no console)
+Log.Logger = new LoggerConfiguration().MinimumLevel.Information().WriteTo.Console()
+    .WriteTo.File("logs/niftysignal-observer-startup-.log", rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30)
+    .CreateBootstrapLogger();
 
 try
 {

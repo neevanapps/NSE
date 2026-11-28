@@ -14,19 +14,22 @@
     TimeSpan _staleAfter = TimeSpan.FromSeconds(30);
     Timer? _timer;
     int _busy, _disposed;
+    DashboardClock _clock = DashboardClock.Live;       // resolved once: timer callbacks never ask the DI scope
 
     protected override async Task OnInitializedAsync()
     {
         _service = Services.GetService(typeof(PaperEngineV2DataService)) as PaperEngineV2DataService;
+        _clock = DashboardClock.From(Services);
         if (Services.GetService(typeof(IOptions<ExecutionHealthOptions>)) is IOptions<ExecutionHealthOptions> health)
             _staleAfter = TimeSpan.FromSeconds(health.Value.StaleHeartbeatSeconds);
         if (_service is null)
         {
-            _view = PaperPositionsView.Unavailable(DateTimeOffset.UtcNow, "the paper ledger database is not configured for this dashboard");
+            _view = PaperPositionsView.Unavailable(_clock.UtcNow, "the paper ledger database is not configured for this dashboard");
             return;
         }
 
         await LoadAsync();
+        if (Volatile.Read(ref _disposed) == 1) return;      // closed during the first read: start no timer
         _timer = new Timer(_ => _ = InvokeAsync(LoadAsync), null, Refresh, Refresh);
     }
 
@@ -35,7 +38,7 @@
         if (_service is null || Volatile.Read(ref _disposed) == 1 || Interlocked.Exchange(ref _busy, 1) == 1) return;
         try
         {
-            _view = await _service.LoadPaperPositionsAsync(DateTimeOffset.UtcNow, _staleAfter, CancellationToken.None);
+            _view = await _service.LoadPaperPositionsAsync(_clock.UtcNow, _staleAfter, CancellationToken.None);
             if (Volatile.Read(ref _disposed) == 0) StateHasChanged();
         }
         finally

@@ -25,6 +25,7 @@
         }
 
         await LoadAsync();
+        if (Volatile.Read(ref _disposed) == 1) return;      // closed during the first read: start no timer
         _timer = new Timer(_ => _ = InvokeAsync(LoadAsync), null, Refresh, Refresh);
     }
 

@@ -4,6 +4,7 @@
 @implements IDisposable
 @using NiftySignal.Dashboard.Services
 @inject PaperLiveDataService Data
+@inject IServiceProvider Services
 @inject Npt1LiveQuotes Quotes
 
 @* READ-ONLY view of the live PAPER trading path (docs/TRADING_ENGINE_PHASE1_CONTRACT.md section B.7). There is no button, form or command on this page: it cannot buy, sell, cancel,
@@ -302,9 +303,15 @@
     private string? _error;
     private System.Threading.Timer? _timer;
 
+    private volatile bool _disposed;
+    private NiftySignal.Dashboard.Services.PollingFailureLogger? _failures;
+
     protected override async Task OnInitializedAsync()
     {
+        // resolved now: a failing refresh must not ask a DI scope that may already be disposed (an exception from a timer callback would be unhandled)
+        _failures = Services.GetService(typeof(NiftySignal.Dashboard.Services.PollingFailureLogger)) as NiftySignal.Dashboard.Services.PollingFailureLogger;
         await RefreshAsync();
+        if (_disposed) return;                  // left the page during the first read: start no timer and subscribe to nothing
         Quotes.QuoteUpdated += OnQuote;
         Quotes.TradesChanged += OnTradesChanged;
         // age / holding-time labels only: no data access
@@ -314,6 +321,7 @@
 
     private async Task RefreshAsync()
     {
+        if (_disposed) return;
         try
         {
             var today = TodayIst();
@@ -326,6 +334,7 @@
         }
         catch (Exception e)
         {
+            _failures?.Report("PaperLive.Refresh", e, "paper-live ledger view; retried on the next 5 s refresh");
             _error = e.Message;
         }
     }
@@ -346,6 +355,7 @@
         {
             await Task.Delay(250);
             Interlocked.Exchange(ref _renderPending, 0);
+            if (_disposed) return;
             await InvokeAsync(StateHasChanged);
         });
     }
@@ -365,6 +375,7 @@
 
     public void Dispose()
     {
+        _disposed = true;
         Quotes.QuoteUpdated -= OnQuote;
         Quotes.TradesChanged -= OnTradesChanged;
         _timer?.Dispose();

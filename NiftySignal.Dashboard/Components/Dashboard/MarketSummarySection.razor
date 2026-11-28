@@ -7,7 +7,7 @@
    Pure presentation of MarketSummaryView; all arithmetic is in NiftySignal.MarketSummary (docs/MARKET_SUMMARY_METRICS.md). Unavailable values render as —, never as zero.
    MicroDev is displayed inverted (MicroDevDisplay), exactly once, here at render time. *@
 <section class="adaptive-grid-section market-summary" data-testid="market-summary">
-    <h3>MARKET SUMMARY <span class="text-faint">completed bars only · windows end at the same completed bar · Direction = CE − PE, OI = PE − CE · Delta ×100 / Vega ×100 are display scaling only · @MicroDevDisplay.Legend</span></h3>
+    <h3>MARKET SUMMARY <span class="text-faint">completed bars only · windows end at the same completed bar · Direction = CE − PE, OI = PE − CE · IV / Delta / Vega Dir = average CE % change − average PE % change, in percentage points (pp) · @MicroDevDisplay.Legend</span></h3>
     @if (View is null || View.UnavailableReason is not null)
     {
         <div class="adaptive-pending" data-testid="market-summary-unavailable">Market summary unavailable: @(View?.UnavailableReason ?? "not loaded").</div>
@@ -106,7 +106,7 @@
                 <th>Window</th><th>Coverage</th>
                 <th>Price Dir</th><th>Roll Dir</th><th>Strict Dir</th><th>Enriched Dir</th>
                 <th title="PE − CE">OI Dir</th><th title="raw CE − PE of the raw MicroDev values (NOT inverted; owner correction 2026-11-25)">MicroDev Dir</th><th>OFI Dir</th>
-                <th title="displayed inverted: displayed = −raw (CE − PE)">@DirectionDisplay.IvLabel</th><th title="CE − PE (raw); ×100 display scaling">@DirectionDisplay.DeltaLabel</th><th title="displayed inverted: displayed = −raw (CE − PE); ×100 display scaling">@DirectionDisplay.VegaLabel</th><th>Activity Dir</th>
+                <th title="average of each CE contract's IV % change − the same average for PE (percentage points). Start = the contract's value at the end of bar B−N (session start for Day).">IV Chg% Dir</th><th title="as IV Chg% Dir, on the Delta MAGNITUDE: 100 × (|current| − |previous|) / |previous|">Delta Chg% Dir</th><th title="as IV Chg% Dir, on Vega">Vega Chg% Dir</th><th>Activity Dir</th>
                 <th title="Notional Depth L5 Direction (EVENT-BASED) = CE ratio − PE ratio. CE and PE are each normalized by their OWN pooled event notionals ΣBid + ΣAsk (every distinct coherent snapshot counts once, no time weighting) over contracts whose every bar of the window has an attested row with at least one eligible event; the count and event total are shown. Sign is a hypothesis.">Depth L5 Dir</th>
                 <th title="OFI5 Dir = (ΣCE net − ΣPE net) / (ΣCE gross + ΣPE gross) over contracts with an attested depth row in every bar (combined-denominator rule, as OFI Dir). Sign is a hypothesis.">OFI5 Dir</th>
                 <th title="MicroDev5 Dir = CE raw − PE raw of the EVENT-BASED MicroDev5Proxy (ΣMicroDev5 / ΣEvents per side), NOT inverted; ratio = (CE mean TOB5 − PE mean TOB5) / 2 × 100. Sign is a hypothesis.">MicroDev5 Dir</th>
@@ -120,7 +120,11 @@
                     <td title="@CoverageTitle(r.Coverage)" data-coverage="@r.Coverage.Status">@r.Coverage.Text@Deficits(r.Coverage, TotalFamilies)</td>
                     @if (r.Direction is null)
                     {
-                        @for (var i = 0; i < 11; i++) { <td>—</td> }
+                        @for (var i = 0; i < 7; i++) { <td>—</td> }
+                        @GreekCell(r.Greeks, r.Greeks?.Iv, "iv-chg-dir")
+                        @GreekCell(r.Greeks, r.Greeks?.Delta, "delta-chg-dir")
+                        @GreekCell(r.Greeks, r.Greeks?.Vega, "vega-chg-dir")
+                        <td>—</td>
                     }
                     else
                     {
@@ -132,9 +136,9 @@
                         @Dir(d.Oi, 0)
                         @Dir(d.MicroDev, 2)
                         @Dir(d.Ofi, 0)
-                        @Dir(DirectionDisplay.Invert(d.Iv), 2)
-                        @Dir(d.Delta, 2, scale100: true)
-                        @Dir(DirectionDisplay.Invert(d.Vega), 2, scale100: true)
+                        @GreekCell(r.Greeks, r.Greeks?.Iv, "iv-chg-dir")
+                        @GreekCell(r.Greeks, r.Greeks?.Delta, "delta-chg-dir")
+                        @GreekCell(r.Greeks, r.Greeks?.Vega, "vega-chg-dir")
                         @Dir(d.Activity, 1)
                     }
                     @DepthDirCell(depth?.FirstOrDefault(x => x.Window.Name == r.Window.Name))
@@ -155,7 +159,7 @@
         builder.AddAttribute(1, "data-col", "depth-imb-l5");
         if (w is null || w.Imbalance.Raw is null)
         {
-            builder.AddAttribute(2, "title", "unavailable: no usable Top-5 depth in this window (sidecar off, not recorded, or withheld)");
+            builder.AddAttribute(2, "title", "unavailable: " + (w?.Unavailable(DepthFamily.DepthL5) ?? "Top-5 depth was not loaded"));
             builder.AddContent(3, "—");
         }
         else
@@ -163,7 +167,7 @@
             var cls = RatioFormat.SignedClass(w.Imbalance.Raw);
             if (cls.Length > 0) builder.AddAttribute(2, "class", cls);
             builder.AddAttribute(4, "data-sign", RatioFormat.SignName(w.Imbalance.Raw));
-            builder.AddAttribute(5, "title", $"bars with usable depth {w.Text}");
+            builder.AddAttribute(5, "title", $"bars with usable depth {w.Text}" + Excluded(w.Issues, DepthFamily.DepthL5));
             builder.AddContent(6, RatioFormat.Cell(new RatioPart(w.Imbalance.Raw, w.Imbalance.Num, w.Imbalance.Den), 3) + (w.Status == CoverageStatus.Partial ? " · " + w.Text : ""));
         }
 
@@ -177,7 +181,7 @@
         builder.AddAttribute(1, "data-col", "depth-l5-dir");
         if (w is null || w.Direction.Raw is null)
         {
-            builder.AddAttribute(2, "title", w is null ? "unavailable" : $"unavailable: needs, on BOTH sides, contracts whose every bar of the window has an attested row with an eligible depth event (CE {w.CeContracts}, PE {w.PeContracts} contracts; excluded - {w.DepthWhy ?? DepthExclusions.None})");
+            builder.AddAttribute(2, "title", "unavailable: " + (w?.Unavailable(DepthFamily.DepthL5) ?? "Top-5 depth was not loaded"));
             builder.AddContent(3, "—");
         }
         else
@@ -185,7 +189,7 @@
             var cls = RatioFormat.SignedClass(w.Direction.Raw);
             if (cls.Length > 0) builder.AddAttribute(2, "class", cls);
             builder.AddAttribute(4, "data-sign", RatioFormat.SignName(w.Direction.Raw));
-            builder.AddAttribute(5, "title", $"CE {RatioFormat.Cell(new RatioPart(w.Ce.Raw, w.Ce.Num, w.Ce.Den), 3)} ({w.CeContracts} contracts) − PE {RatioFormat.Cell(new RatioPart(w.Pe.Raw, w.Pe.Num, w.Pe.Den), 3)} ({w.PeContracts} contracts)");
+            builder.AddAttribute(5, "title", $"CE {RatioFormat.Cell(new RatioPart(w.Ce.Raw, w.Ce.Num, w.Ce.Den), 3)} ({w.CeContracts} contracts) − PE {RatioFormat.Cell(new RatioPart(w.Pe.Raw, w.Pe.Num, w.Pe.Den), 3)} ({w.PeContracts} contracts)" + Excluded(w.Issues, DepthFamily.DepthL5));
             builder.AddContent(6, RatioFormat.Cell(new RatioPart(w.Direction.Raw, w.Direction.Num, w.Direction.Den), 3) + $" · {w.Included}/{w.Expected}");
         }
 
@@ -209,20 +213,20 @@
 
         var ofi = w?.Ofi5 ?? default;
         var micro = MicroDevDisplay.Invert(w?.MicroDev5 ?? default);
-        Td(0, "ofi5", new RatioPart(ofi.Raw, ofi.Num, ofi.Den), 0, ofi.Raw is null ? "unavailable: no bar of the window had a valid Top-5 transition" : "ΣNet / ΣGross OFI5 of the window");
-        Td(10, "microdev5", new RatioPart(micro.Raw, micro.Num, micro.Den), 2, micro.Raw is null ? "unavailable: no bar of the window had an eligible depth event" : $"event-based MicroDev5Proxy, {w!.MicroDev5Events} eligible events; displayed = −raw");
+        Td(0, "ofi5", new RatioPart(ofi.Raw, ofi.Num, ofi.Den), 0, ofi.Raw is null ? "unavailable: " + (w?.Unavailable(DepthFamily.Ofi5) ?? "Top-5 depth was not loaded") : "ΣNet / ΣGross OFI5 of the window" + Excluded(w!.Issues, DepthFamily.Ofi5));
+        Td(10, "microdev5", new RatioPart(micro.Raw, micro.Num, micro.Den), 2, micro.Raw is null ? "unavailable: " + (w?.Unavailable(DepthFamily.MicroDev5) ?? "Top-5 depth was not loaded") : $"event-based MicroDev5Proxy, {w!.MicroDev5Events} eligible events; displayed = −raw" + Excluded(w.Issues, DepthFamily.MicroDev5));
     };
 
     /// <summary>OFI5 Dir and MicroDev5 Dir (RAW, not inverted) cells of a Total grid window, each with its own eligible-contract count.</summary>
     static RenderFragment Top5DirCells(DepthDirectionWindow? w) => builder =>
     {
-        void Td(int seq, string col, SummaryMetric m, int decimals, string text, string unavailable)
+        void Td(int seq, string col, SummaryMetric m, int decimals, string text, DepthFamily family)
         {
             builder.OpenElement(seq, "td");
             builder.AddAttribute(seq + 1, "data-col", col);
             if (m.Raw is null)
             {
-                builder.AddAttribute(seq + 2, "title", unavailable);
+                builder.AddAttribute(seq + 2, "title", "unavailable: " + (w?.Unavailable(family) ?? "Top-5 depth was not loaded"));
                 builder.AddContent(seq + 5, "—");
             }
             else
@@ -230,16 +234,23 @@
                 var cls = RatioFormat.SignedClass(m.Raw);
                 if (cls.Length > 0) builder.AddAttribute(seq + 2, "class", cls);
                 builder.AddAttribute(seq + 3, "data-sign", RatioFormat.SignName(m.Raw));
-                builder.AddAttribute(seq + 4, "title", $"contracts {text}");
+                builder.AddAttribute(seq + 4, "title", $"contracts {text}" + Excluded(w!.Issues, family));
                 builder.AddContent(seq + 5, RatioFormat.Cell(new RatioPart(m.Raw, m.Num, m.Den), decimals) + $" · {text}");
             }
 
             builder.CloseElement();
         }
 
-        Td(0, "ofi5-dir", w?.Ofi5Dir ?? default, 0, w?.Ofi5Text ?? "—", "unavailable: needs contracts with an attested depth row in every bar on BOTH sides");
-        Td(10, "microdev5-dir", w?.MicroDev5Dir ?? default, 2, w?.MicroDev5Text ?? "—", "unavailable: needs contracts whose every bar has an eligible MicroDev5 event on BOTH sides");
+        Td(0, "ofi5-dir", w?.Ofi5Dir ?? default, 0, w?.Ofi5Text ?? "—", DepthFamily.Ofi5);
+        Td(10, "microdev5-dir", w?.MicroDev5Dir ?? default, 2, w?.MicroDev5Text ?? "—", DepthFamily.MicroDev5);
     };
+
+    /// <summary>Tooltip suffix naming what did not contribute to an AVAILABLE depth value.</summary>
+    static string Excluded(IReadOnlyList<DepthContractIssue>? issues, DepthFamily family)
+    {
+        var list = issues?.Where(x => x.Family == family).ToList();
+        return list is null || list.Count == 0 ? "" : " · not (fully) contributing: " + string.Join(" | ", list);
+    }
 
     static string CloseAtmSourceText(string? source) => source switch
     {
@@ -247,6 +258,66 @@
         "next-bar-start" => "(older bar: taken from the next bar's band, selected at this bar's close instant)",
         _ => "",
     };
+
+    /// <summary>
+    /// One IV / Delta / Vega direction cell: signed percentage points, never rescaled or inverted. A result from fewer than the full basket is marked "partial" with both side counts; an unavailable one is a
+    /// dash. The tooltip gives the two boundaries, both side averages and every excluded contract with its reason.
+    /// </summary>
+    static RenderFragment GreekCell(GreekChanges? window, GreekChange? g, string column) => builder =>
+    {
+        builder.OpenElement(0, "td");
+        builder.AddAttribute(1, "data-col", column);
+        if (window is null || g is null)
+        {
+            builder.AddAttribute(2, "title", "unavailable: not enough completed bars for this window");
+            builder.AddContent(3, "—");
+            builder.CloseElement();
+            return;
+        }
+
+        var raw = g.Direction.Raw;
+        var cls = RatioFormat.SignedClass(raw);
+        if (cls.Length > 0) builder.AddAttribute(4, "class", cls);
+        builder.AddAttribute(5, "data-sign", RatioFormat.SignName(raw));
+        builder.AddAttribute(6, "data-coverage", g.Status.ToString());
+        builder.AddAttribute(7, "title", GreekTitle(window, g));
+        var counts = $"CE {g.Ce.Valid}/{g.Ce.Expected} PE {g.Pe.Valid}/{g.Pe.Expected}";
+        builder.AddContent(8, (raw is { } v ? SignedPoints(v) + " pp" + (g.Status == CoverageStatus.Partial ? $" · partial {counts}" : "") : $"— ({counts})") + BaselineNote(window, g));
+        builder.CloseElement();
+    };
+
+    static string SignedPoints(double v)
+    {
+        var text = v.ToString("+0.00;-0.00;0.00", System.Globalization.CultureInfo.InvariantCulture);
+        return text is "+0.00" or "-0.00" ? "0.00" : text;
+    }
+
+    /// <summary>Day window only: how many contracts have a baseline later than the session's opening observation, and how many have none. Empty when every contract has the opening observation.</summary>
+    static string BaselineNote(GreekChanges window, GreekChange g)
+    {
+        if (!window.SessionBaseline) return "";
+        var found = (g.Ce.Baselines ?? []).Concat(g.Pe.Baselines ?? []).ToList();
+        var late = found.Count(b => b.Delayed);
+        var none = g.Expected - found.Count;
+        return (late > 0 ? $" · late base {late}" : "") + (none > 0 ? $" · no base {none}" : "");
+    }
+
+    static string BaselineText(GreekBaseline b) =>
+        $"{b.Contract} [{b.Token}] {b.Where}"
+        + (b.At is { } at ? $" at {at.ToOffset(new TimeSpan(5, 30, 0)).ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)} IST" : "")
+        + (b.Delay is { } d ? $" (+{d.TotalSeconds.ToString("0", System.Globalization.CultureInfo.InvariantCulture)}s from open)" : "")
+        + (b.Delayed ? " DELAYED" : "");
+
+    static string GreekTitle(GreekChanges window, GreekChange g)
+    {
+        string Average(GreekSide s) => s.Change.Raw is { } v ? SignedPoints(v) + "%" : "unavailable";
+        var excluded = g.Ce.Excluded.Concat(g.Pe.Excluded).ToList();
+        var baselines = (g.Ce.Baselines ?? []).Concat(g.Pe.Baselines ?? []).ToList();
+        var from = window.SessionBaseline ? "each contract's first valid observation of the session" : window.StartBar == 0 ? "session start" : $"end of bar {window.StartBar}";
+        return $"{from} → end of bar {window.EndBar} · average CE change {Average(g.Ce)} ({g.Ce.Valid}/{g.Ce.Expected}) · average PE change {Average(g.Pe)} ({g.Pe.Valid}/{g.Pe.Expected})"
+            + (baselines.Count == 0 ? "" : " · baselines: " + string.Join("; ", baselines.Select(BaselineText)))
+            + (excluded.Count == 0 ? "" : " · excluded: " + string.Join("; ", excluded));
+    }
 
     static string Sc(SummaryMetric m) => RatioFormat.SignedClass(m.Raw);
 
@@ -289,10 +360,10 @@
     static string Describe(GridSummary g, Basket b) =>
         $"{g.Expected} contracts: " + string.Join(", ", b.For(g.Kind).Select(c => c.Token is null ? $"{(c.IsCall ? "CE" : "PE")} offset {c.Offset:+0;-0;0} (unresolved)" : $"{(c.IsCall ? "CE" : "PE")} {c.Strike:0}"));
 
-    /// <summary>One Direction cell: signed tint on the sign of the defined Direction metric (sign only, no threshold); zero, missing and non-finite stay neutral. ×100 is display scaling and never changes the sign.</summary>
-    static RenderFragment Dir(SummaryMetric m, int decimals, bool scale100 = false) => builder =>
+    /// <summary>One Direction cell: signed tint on the sign of the defined Direction metric (sign only, no threshold); zero, missing and non-finite stay neutral.</summary>
+    static RenderFragment Dir(SummaryMetric m, int decimals) => builder =>
     {
-        var shown = new RatioPart(scale100 ? DisplayScale.Times100(m.Raw) : m.Raw, m.Num, m.Den);
+        var shown = new RatioPart(m.Raw, m.Num, m.Den);
         builder.OpenElement(0, "td");
         var cls = RatioFormat.SignedClass(shown.Raw);
         if (cls.Length > 0) builder.AddAttribute(1, "class", cls);

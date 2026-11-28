@@ -54,10 +54,12 @@ public static class Depth5Ratios
     }
 
     public static DepthBar? ToDepthBar(AdaptiveFuturesDepth5Row? r) => r is null ? null
-        : new DepthBar(r.BarSeq, r.BidNotionalEventSum, r.AskNotionalEventSum, r.ValidDepthEvents ?? 0, r.MicroDev5EventSum, r.Tob5EventSum, r.ValidMicroDev5Events ?? 0, r.Ofi5, r.GrossOfi5);
+        : new DepthBar(r.BarSeq, r.BidNotionalEventSum, r.AskNotionalEventSum, r.ValidDepthEvents ?? 0, r.MicroDev5EventSum, r.Tob5EventSum, r.ValidMicroDev5Events ?? 0, r.Ofi5, r.GrossOfi5,
+            r.SnapshotEvents, r.InvalidSnapshots, r.RepeatSnapshotsIgnored ?? 0, r.NoDepthEvents ?? 0, r.FeedGapEvents ?? 0);
 
     public static DepthBar ToDepthBar(AdaptiveOptionsDepth5Row r) =>
-        new(r.BarSeq, r.BidNotionalEventSum, r.AskNotionalEventSum, r.ValidDepthEvents ?? 0, r.MicroDev5EventSum, r.Tob5EventSum, r.ValidMicroDev5Events ?? 0, r.Ofi5, r.GrossOfi5);
+        new(r.BarSeq, r.BidNotionalEventSum, r.AskNotionalEventSum, r.ValidDepthEvents ?? 0, r.MicroDev5EventSum, r.Tob5EventSum, r.ValidMicroDev5Events ?? 0, r.Ofi5, r.GrossOfi5,
+            r.SnapshotEvents, r.InvalidSnapshots, r.RepeatSnapshotsIgnored ?? 0, r.NoDepthEvents ?? 0, r.FeedGapEvents ?? 0);
 
     /// <summary>Whether a fixed-strike bar's OFI5 evidence was direct only, or included bridged transitions across L1Superseded markers (diagnostics: "d/b" counts).</summary>
     public static string EvidenceText(int direct, int bridged) => bridged == 0 ? $"{direct} direct" : $"{direct} direct + {bridged} bridged";

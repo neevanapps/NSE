@@ -2,10 +2,14 @@
 @attribute [Authorize]
 @rendermode InteractiveServer
 @using NiftySignal.Dashboard.Components.Dashboard
+@using NiftySignal.Dashboard.Services
+@inject IServiceProvider Services
 
 <PageTitle>NiftySignal Adaptive Observer</PageTitle>
 
 <div class="dashboard-shell">
+    <ReplayBanner />
+
     @* Existing operational header/status row remains unchanged. *@
     <StatusBar />
 
@@ -17,9 +21,12 @@
     @* Live Quote: a direct child of the shell so it can stay pinned while the whole page scrolls (sticky only works within its parent). *@
     <LiveQuotePanel />
 
-    <div class="dashboard-grid">
-        <FlatTradeLoginPanel />
-    </div>
+    @if (!DashboardClock.From(Services).IsReplay)
+    {
+        <div class="dashboard-grid">
+            <FlatTradeLoginPanel />
+        </div>
+    }
 
     <ToastHost />
 

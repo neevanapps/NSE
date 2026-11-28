@@ -127,8 +127,9 @@ public sealed partial class PaperLiveDataService
                 sessionId, runtime.Status, runtime.LastHeartbeatUtc, runtime.LastBarSeq, runtime.LastBarEndUtc, session?.BaseBarVolume, session?.BarSizeStatus, session?.OpeningVolume,
                 runtime.Polls, runtime.LastPollMillis, runtime.MaxPollMillis, runtime.RowsRead, runtime.DivergentFrames, runtime.Detail);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            failures?.Report("PaperLiveDataService.Npt1", ex, $"npt1m1 stream health, trade date {tradeDate:yyyy-MM-dd}; the panel is hidden");
             return null;                                         // the stream panel is informational: an unreadable npt1m1 schema must never hide the ledger
         }
     }

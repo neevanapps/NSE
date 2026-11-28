@@ -1,16 +1,18 @@
 // Checkpoint-assisted recovery with Top-5 depth on the future AND the options, over one recorded session (stage "certify").
 //
-// Three runs of the same recorded day through the production Observer services, on an isolated loopback PostgreSQL cluster (the historical source is only read):
+// Four runs of the same recorded day through the production Observer services, on the production bar clock (fixed 13,650 contracts), on an isolated loopback PostgreSQL cluster (the historical source is only read):
 //   R  full replay: a fresh process recovers the whole day, checkpoints off (the reference for values, and the full-session recovery duration);
-//   U  uninterrupted live processing, checkpoints off (the reference for publications);
-//   C  live processing with checkpoints, the process dropped mid-session, a new process restores a checkpoint, catches up and continues to the close.
-// Optionally F: the same restart point with checkpoints off (what a restart costs without them).
+//   U  uninterrupted live processing, checkpoints off;
+//   C  live processing with checkpoints, the process dropped mid-session, a new process restores a checkpoint, catches up and continues to the close;
+//   F  the same restart point with checkpoints off (full-replay restart).
+// All four see the same input: the staged ticks visible at the production hard close, 15:35:00 IST. Stored content, publications, attestations and the exact internal state before and after the close must agree.
 //
 // Clocks: the replay of live hours is accelerated, so while C processes live polls the checkpoint store is given the SIMULATED session clock - a checkpoint is due after the configured number of seconds of
 // market time, as in production. While C recovers after the restart the store is given the wall clock, because a recovery replay runs in real time in production too.
 //
-// The result says CRITERIA MET only if the day carries five-level depth for the future and the options, covers the session, the restart really continued from a checkpoint (not a full replay), it returned
-// to Live within the limit, and every comparison is equal. Whether the day is representative is the owner's statement; synthetic data never certifies anything.
+// The result says CRITERIA MET only if the day carries five-level depth for the future and the options, covers the session, every run used the fixed 13,650 clock with a calibrated Strong threshold, the
+// checkpoint restart really continued from a checkpoint (not a full replay) and returned to Live within the limit, every run closed with the independently computed number of bars, and every comparison is
+// equal. Whether the day is representative is the owner's statement; synthetic data never certifies anything.
 
 using System.Diagnostics;
 using System.Reflection;
@@ -25,6 +27,7 @@ using Npgsql;
 using NiftySignal.AdaptiveObserver;
 using NiftySignal.AdaptiveObserverData;
 using NiftySignal.Dashboard.Services;
+using NiftySignal.Domain;
 using NiftySignal.Domain.Configuration;
 using NiftySignal.Domain.Entities;
 using NiftySignal.Domain.Enums;
@@ -35,6 +38,11 @@ using NiftySignal.Persistence;
 static class CheckpointCertification
 {
     const string SourceDb = "perf_cert_source", Template = "perf_cert_template";
+    // Written out rather than taken from the engine: the assertion must fail if the engine's fixed clock ever changes.
+    const string RequiredModelVersion = "adaptive-fixed13650-v1";
+    const long RequiredBarVolume = 13_650;
+    const string ProductionHardCloseIst = "15:35:00";   // AdaptiveObserverWorker.MarketHardClose
+    const int SourceStatementTimeoutMs = 600_000;
     static readonly TimeSpan Ist = TimeSpan.FromHours(5.5);
 
     static string Env(string name, string fallback = "") => Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v : fallback;
@@ -57,12 +65,13 @@ static class CheckpointCertification
         DateTimeOffset At(string time) => new DateTimeOffset(day.ToDateTime(TimeOnly.Parse(time)), Ist).ToUniversalTime();
         var start = At("09:30:05");
         var crashAt = At(Env("ADAPTIVE_PERF_CERTIFY_RESTART_IST", "14:30:00"));
-        var horizon = At(Env("ADAPTIVE_PERF_CERTIFY_END_IST", "15:35:30"));
+        var horizon = At(ProductionHardCloseIst);
         var downtime = TimeSpan.FromSeconds(int.Parse(Env("ADAPTIVE_PERF_CERTIFY_DOWNTIME_SECONDS", "60")));
         var step = TimeSpan.FromMilliseconds(int.Parse(Env("ADAPTIVE_PERF_CERTIFY_POLL_MS", "1000")));
         var limit = TimeSpan.FromSeconds(int.Parse(Env("ADAPTIVE_PERF_CERTIFY_LIMIT_SECONDS", "300")));
         var interval = int.Parse(Env("ADAPTIVE_PERF_CHECKPOINT_INTERVAL_SECONDS", "60"));
         if (!(start < crashAt && crashAt + downtime < horizon)) { Console.Error.WriteLine("The restart point (plus downtime) must lie between 09:30:05 and the end time."); return 2; }
+        CheckComparator();
 
         string Db(string name) => new NpgsqlConnectionStringBuilder(admin.ConnectionString) { Database = name }.ConnectionString;
         DbContextOptions<AdaptiveObserverDbContext> ObserverOptions(string name) => new DbContextOptionsBuilder<AdaptiveObserverDbContext>().UseNpgsql(Db(name)).Options;
@@ -80,13 +89,29 @@ static class CheckpointCertification
         {
             ["label"] = label, ["day"] = day.ToString("yyyy-MM-dd"), ["commit"] = Env("ADAPTIVE_PERF_COMMIT", "unknown"), ["generatedUtc"] = DateTimeOffset.UtcNow,
             ["restartIst"] = (crashAt + Ist).ToString("HH:mm:ss"), ["downtimeSeconds"] = downtime.TotalSeconds, ["pollStepMs"] = step.TotalMilliseconds,
-            ["checkpointIntervalSeconds"] = interval, ["recoveryLimitSeconds"] = limit.TotalSeconds,
+            ["checkpointIntervalSeconds"] = interval, ["recoveryLimitSeconds"] = limit.TotalSeconds, ["sessionCloseIst"] = ProductionHardCloseIst,
+            // Which binaries produced this result: build metadata ("unknown" when the build did not set it) and the file hash of each.
+            ["build"] = new[] { typeof(CheckpointCertification), typeof(AdaptiveObserverWorker), typeof(AdaptiveObserverEngine), typeof(AdaptiveObserverDbContext), typeof(NiftySignalDbContext), typeof(BuildIdentity) }
+                .Select(t => t.Assembly).Distinct().Select(AssemblyIdentity).ToArray(),
             ["machine"] = new { Environment.ProcessorCount, Os = Environment.OSVersion.ToString(), Runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription, ServerGc = System.Runtime.GCSettings.IsServerGC },
         };
         var failures = new List<string>();
 
         // ---------------------------------------------------------------- stage the day with its stored depth, unchanged
-        await using var original = new NiftySignalDbContext(SourceOptions(source.ConnectionString));
+        // Only these read-only source sessions get a longer, still bounded, per-statement limit: the server's own limit cancelled the first read of the day. Below the 900 s command timeout, so the server limit acts first.
+        var sourceSession = new NpgsqlConnectionStringBuilder(source.ConnectionString) { Options = $"{source.Options} -c statement_timeout={SourceStatementTimeoutMs}" };
+        await using var original = new NiftySignalDbContext(SourceOptions(sourceSession.ConnectionString));
+        await original.Database.OpenConnectionAsync();
+        await using (var check = original.Database.GetDbConnection().CreateCommand())
+        {
+            check.CommandText = "SELECT current_setting('default_transaction_read_only') || '|' || current_setting('statement_timeout')";
+            var settings = ((string)(await check.ExecuteScalarAsync())!).Split('|');
+            report["sourceSession"] = new { readOnly = settings[0], statementTimeout = settings[1] };
+            Console.WriteLine($"SOURCE session: read-only {settings[0]}, statement_timeout {settings[1]}");
+            if (settings[0] != "on") { Console.Error.WriteLine("Refusing to run: the source session is not read-only."); return 2; }
+        }
+
+        await original.Database.CloseConnectionAsync();
         var instruments = await original.Instruments.AsNoTracking().Where(i => i.AsOfDate == day && i.Underlying == "NIFTY").ToListAsync();
         var future = instruments.Where(i => i.InstrumentType == InstrumentType.Future).OrderBy(i => i.ExpiryDate).FirstOrDefault();
         var optionRows = instruments.Where(i => i.InstrumentType == InstrumentType.Option && i.ExpiryDate != null && i.StrikePrice != null).ToList();
@@ -149,15 +174,49 @@ static class CheckpointCertification
         if (futureFive == 0 || optionFive == 0) failures.Add("the day carries no five-level depth for the future and the options");
         if (first > At("09:20:00") || last < At("15:25:00")) failures.Add("the recorded ticks do not cover 09:20 to 15:25 IST");
 
-        // Prior-session history through the real production bootstrap (reads the source only).
+        // Prior-session history through the real production bootstrap (reads the source only), both steps in the worker's order: without the prior fixed-clock days the Strong threshold stays null.
+        var historyLog = new RestoreLog();
+        using (var historyLogging = LoggerFactory.Create(b => b.SetMinimumLevel(LogLevel.Information).AddProvider(historyLog)))
         await using (var obs = new AdaptiveObserverDbContext(ObserverOptions(Template)))
         {
             await obs.Database.MigrateAsync();
-            await new AdaptiveHistoricalBootstrapService(new AdaptiveSourceTickReader(), Microsoft.Extensions.Logging.Abstractions.NullLogger<AdaptiveHistoricalBootstrapService>.Instance)
-                .EnsurePriorSessionsAsync(original, obs, day, default);
+            var bootstrap = new AdaptiveHistoricalBootstrapService(new AdaptiveSourceTickReader(), historyLogging.CreateLogger<AdaptiveHistoricalBootstrapService>());
+            await bootstrap.EnsurePriorSessionsAsync(original, obs, day, default);
+            var seeded = await bootstrap.EnsurePriorFixedSessionsAsync(original, obs, day, default);
+            // The bootstrap skips a day it fails on. A day lost to a database error or timeout would silently calibrate from less history, so nothing is certified on it.
+            if (historyLog.DatabaseErrors.Count > 0)
+                throw new InvalidOperationException("Prior-session history is incomplete because of a database error: " + string.Join("; ", historyLog.DatabaseErrors));
+            report["history"] = new { fixedClockSessionsSeeded = seeded, warnings = historyLog.Warnings };
+            Console.WriteLine($"HISTORY fixed-clock prior sessions seeded: {seeded}");
         }
 
         var staged = new Staged(new DayData(day, future, chain, weekly, [], tokens, [], spot.Count == 1 ? spot[0] : null), received.ToArray());
+
+        // The expected final bar count, computed from the staged rows alone (no engine code): the rows the feeder makes visible by the session close (Id order, up to the first one received later),
+        // then one bar per full block of the rise of the future's cumulative volume, from the Observer's own start filters.
+        var firstAfterClose = received.FindIndex(x => x > horizon);
+        var visibleAtClose = firstAfterClose < 0 ? received.Count : firstAfterClose;
+        async Task<long> ExpectedBarsAsync(int lastId)
+        {
+            await using var c = new NpgsqlConnection(Db(SourceDb));
+            await c.OpenAsync();
+            await using var cmd = new NpgsqlCommand("""
+                WITH f AS (SELECT "Volume" AS v, greatest("ReceivedAt", "ExchangeTimestamp") AS av, "Id" AS tick FROM ticks_all WHERE "Token" = @token AND "Id" <= @last
+                    AND "ExchangeTimestamp" >= @early AND "ReceivedAt" >= @early AND greatest("ReceivedAt", "ExchangeTimestamp") >= @open)
+                SELECT greatest(coalesce(max(v) - (SELECT v FROM f ORDER BY av, tick LIMIT 1), 0), 0) / @volume FROM f
+                """, c) { CommandTimeout = 900 };
+            cmd.Parameters.AddWithValue("token", future.Token); cmd.Parameters.AddWithValue("last", (long)lastId); cmd.Parameters.AddWithValue("volume", RequiredBarVolume);
+            cmd.Parameters.AddWithValue("early", At("09:14:00")); cmd.Parameters.AddWithValue("open", At("09:15:00"));
+            return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+        }
+
+        var expectedBars = await ExpectedBarsAsync(visibleAtClose);
+        report["expectedFinalBars"] = new
+        {
+            bars = expectedBars, ticksVisibleAtClose = visibleAtClose, stagedTicksAfterClose = received.Count - visibleAtClose,
+            barsIfEveryStagedTickWereIncluded = await ExpectedBarsAsync(received.Count),
+        };
+        Console.WriteLine("EXPECTED " + JsonSerializer.Serialize(report["expectedFinalBars"]));
         using var recorder = new StageRecorder(new SqlCounter());
 
         // ---------------------------------------------------------------- one fresh "process"
@@ -174,7 +233,10 @@ static class CheckpointCertification
             s.AddSingleton(Options.Create(recovery));
             s.AddSingleton(Options.Create(new Top5MicrostructureOptions { Enabled = true, OptionsEnabled = true }));
             s.AddSingleton<AdaptiveSourceTickReader>(); s.AddSingleton<AdaptiveDepthTickReader>(); s.AddSingleton<FuturesDepth5Gateway>();
-            s.AddSingleton<AdaptiveHistoricalBootstrapService>(); s.AddSingleton<AdaptiveSessionCoordinator>(); s.AddSingleton<AdaptiveObserverPersistence>();
+            s.AddSingleton<AdaptiveHistoricalBootstrapService>(); s.AddSingleton<AdaptiveObserverPersistence>();
+            // As in AdaptiveObserverRegistration, where the clock is Fixed13650 unless Adaptive:Clock:Mode says otherwise (the constructor default is the legacy opening-volume clock).
+            s.AddSingleton(sp => new AdaptiveSessionCoordinator(sp.GetRequiredService<AdaptiveSourceTickReader>(), sp.GetRequiredService<IOptionsMonitor<PricingOptions>>(),
+                sp.GetRequiredService<ILogger<AdaptiveSessionCoordinator>>(), AdaptiveClockMode.Fixed13650, sp.GetRequiredService<IOptions<AdaptiveRecoveryOptions>>()));
             s.AddSingleton<AdaptiveSupplementalPersistence>(); s.AddSingleton<AdaptiveSessionSupplementalService>(); s.AddSingleton<AdaptiveWeak2ObservationService>();
             s.AddSingleton(sp => new AdaptiveCheckpointStore(sp.GetRequiredService<AdaptiveObserverPersistence>(), sp.GetRequiredService<ILogger<AdaptiveCheckpointStore>>(),
                 sp.GetRequiredService<IOptions<AdaptiveRecoveryOptions>>(), clock));
@@ -216,25 +278,72 @@ static class CheckpointCertification
             return info;
         }
 
-        // ---- R: full replay of the whole day, checkpoints off
+        // The same ending for every run: one poll at the session close, the exact state, then the production session close and what it stored.
+        async Task<RunResult> FinishAsync(string run, string name, AdaptiveObserverWorker worker, ServiceProvider provider, AdaptiveObserverWorker.LiveState live, Dictionary<string, object?> info, int? publishedBeforeRestart)
+        {
+            await worker.PollLiveAsync(live, horizon, default, forceRuntimeFlush: true);
+            var preClose = State(live);
+            var session = live.Context.Session.Id;
+            await worker.CloseCurrentSessionAsync(live, default);          // logs and swallows its own failures: the stored status below is the evidence
+            var postClose = State(live);
+            AdaptiveSessionStateRow row; int sessions;
+            await using (var db = new AdaptiveObserverDbContext(ObserverOptions(name)))
+            {
+                var runtime = await db.Runtime.AsNoTracking().SingleAsync(x => x.SessionId == session);
+                postClose["stored.status"] = runtime.RuntimeStatus.ToString(); postClose["stored.lastError"] = runtime.LastError;
+                postClose["stored.lastCompletedBarSeq"] = runtime.LastCompletedBarSeq; postClose["stored.partialBarVolume"] = runtime.CurrentPartialBarVolume;
+                postClose["stored.partialBarStartedAtUtc"] = runtime.CurrentPartialBarStartedAtUtc;
+                postClose["stored.lastProcessedAvailableAtUtc"] = runtime.LastProcessedSourceAvailableAtUtc; postClose["stored.lastProcessedTickId"] = runtime.LastProcessedSourceTickId;
+                row = await db.Sessions.AsNoTracking().SingleAsync(x => x.Id == session);
+                sessions = await db.Sessions.CountAsync(x => x.TradeDate == day && !x.IsHistoricalSeed);
+            }
+
+            var rows = await DumpAsync(ObserverOptions(name), session);
+            await provider.DisposeAsync();
+            info["modelVersion"] = row.ModelVersion; info["barVolume"] = row.BaseBarVolume; info["strongThreshold"] = row.StrongThreshold;
+            info["strongThresholdPriorStateCount"] = row.StrongThresholdPriorStateCount;
+            info["finalBars"] = rows["bars"].Count; info["rowsPerTable"] = rows.ToDictionary(x => x.Key, x => x.Value.Count);
+            info["stateBeforeClose"] = preClose; info["stateAfterClose"] = postClose;
+
+            if (row.ModelVersion != RequiredModelVersion || row.BaseBarVolume != RequiredBarVolume || row.RollingWindowVolume != RequiredBarVolume * row.RollingWindowBars)
+                failures.Add($"{run}: effective clock is {row.ModelVersion}, bar volume {row.BaseBarVolume}; required {RequiredModelVersion}, {RequiredBarVolume}");
+            if (Convert.ToInt32(info["ticksFed"]) != visibleAtClose) failures.Add($"{run}: {info["ticksFed"]} ticks were made visible instead of {visibleAtClose}");
+            if (sessions != 1) failures.Add($"{run}: {sessions} live sessions for the day instead of one");
+            if (row.StrongThreshold is null) failures.Add($"{run}: the Strong threshold is uncalibrated, so Strong/Weak states and observations were not exercised");
+            var wrongVolume = rows["bars"].Count(x => !x.Split('|').Contains($"Volume={RequiredBarVolume}"));
+            if (wrongVolume > 0) failures.Add($"{run}: {wrongVolume} stored bars do not hold exactly {RequiredBarVolume} contracts");
+            if (rows["bars"].Count != expectedBars || (int)postClose["stored.lastCompletedBarSeq"]! != expectedBars)
+                failures.Add($"{run}: {rows["bars"].Count} stored bars (last {postClose["stored.lastCompletedBarSeq"]}) for {expectedBars} expected at the session close");
+            if ((string)postClose["stored.status"]! != "Closed") failures.Add($"{run}: the session ended as {postClose["stored.status"]}, not Closed");
+            if (!(bool)preClose["futuresDepthHealthy"]! || !(bool)preClose["optionsDepthHealthy"]! || preClose["futuresDepthCursor"] is null || preClose["optionsDepthCursor"] is null)
+                failures.Add($"{run}: a Top-5 depth feed was missing or unhealthy");
+            foreach (var table in new[] { "depth5", "optionsDepth5", "optionsDepth5Attestations", "strikes", "strikeAttestations", "closeAtm", "publications", "session", "sessionSupplemental" })
+                if (rows[table].Count == 0) failures.Add($"{run}: no {table} rows were produced");
+            foreach (var table in new[] { "strikeAttestations", "publications" })
+                if (rows[table].Count != rows["bars"].Count) failures.Add($"{run}: {table} has {rows[table].Count} rows for {rows["bars"].Count} bars");
+            return new(run, rows, preClose, postClose, publishedBeforeRestart, info);
+        }
+
+        // ---- R: full replay of the same visible rows, checkpoints off
         await CloneAsync("perf_cert_full");
-        await SqlAsync(SourceDb, "TRUNCATE ticks", "INSERT INTO ticks SELECT * FROM ticks_all");
+        await SqlAsync(SourceDb, "TRUNCATE ticks");
+        var fullFeeder = new Feeder(staged, Db(SourceDb));
+        await fullFeeder.FeedAsync(horizon);
         var fullProcess = Process("perf_cert_full", false, new SessionClock());
         AdaptiveObserverWorker.LiveState fullLive = null!;
-        report["fullReplay"] = await MeasuredAsync(async () =>
+        var fullInfo = await MeasuredAsync(async () =>
         {
             var (live, attempts) = await RecoverToLiveAsync(fullProcess.Worker, horizon);
             fullLive = live;
-            return new() { ["attempts"] = attempts, ["completedBars"] = live.Engine.FutureBars.Count(x => x.IsComplete) };
+            return new() { ["attempts"] = attempts, ["completedBarsAfterRecovery"] = live.Engine.FutureBars.Count(x => x.IsComplete) };
         });
-        var sessionFull = fullLive.Context.Session.Id;
-        await fullProcess.Worker.CloseCurrentSessionAsync(fullLive, default);
-        var full = await DumpAsync(ObserverOptions("perf_cert_full"), sessionFull);
-        await fullProcess.Provider.DisposeAsync();
-        Console.WriteLine("R full replay " + JsonSerializer.Serialize(report["fullReplay"]));
+        fullInfo["ticksFed"] = fullFeeder.Inserted;
+        var full = await FinishAsync("fullReplay", "perf_cert_full", fullProcess.Worker, fullProcess.Provider, fullLive, fullInfo, null);
+        report["fullReplay"] = full.Info;
+        Console.WriteLine("R full replay done");
 
         // ---- live processing, optionally dropped at the restart point
-        async Task<(Dictionary<string, List<string>> Rows, Dictionary<string, object?> Info)> LiveRunAsync(string name, bool checkpoints, bool crash)
+        async Task<RunResult> LiveRunAsync(string run, string name, bool checkpoints, bool crash)
         {
             await CloneAsync(name);
             await SqlAsync(SourceDb, "TRUNCATE ticks");
@@ -304,61 +413,61 @@ static class CheckpointCertification
             }
 
             await feeder.FeedAsync(horizon);
-            await process.Worker.PollLiveAsync(live, horizon, default, forceRuntimeFlush: true);
-            // Tick accounting: where reading and processing ended, and what is still waiting. A lost or repeated tick changes these or the bars.
-            info["end"] = JsonSerializer.Serialize(new
-            {
-                live.LastFetchedRawId, live.LastProcessedTickId, live.LastProcessedAvailableAt, live.Engine.PartialBar.AccumulatedVolume, live.Engine.PartialBar.StartedAtUtc,
-                Pending = string.Join(',', live.Pending.OrderBy(x => x.Tick.AvailableAt).ThenBy(x => x.Tick.Id).Select(x => x.Tick.Id)), Bars = live.Engine.FutureBars.Count(x => x.IsComplete),
-            });
             info["ticksFed"] = feeder.Inserted;
-            var session = live.Context.Session.Id;
-            await process.Worker.CloseCurrentSessionAsync(live, default);
-            var rows = await DumpAsync(ObserverOptions(name), session);
-            await process.Provider.DisposeAsync();
-            return (rows, info);
+            return await FinishAsync(run, name, process.Worker, process.Provider, live, info, crash ? Convert.ToInt32(info["lastPublishedBarBeforeRestart"]) : null);
         }
 
-        var uninterrupted = await LiveRunAsync("perf_cert_live", false, false);
+        var uninterrupted = await LiveRunAsync("uninterrupted", "perf_cert_live", false, false);
         report["uninterrupted"] = uninterrupted.Info;
         Console.WriteLine("U uninterrupted done");
-        var restored = await LiveRunAsync("perf_cert_checkpoint", true, true);
+        var restored = await LiveRunAsync("checkpointRestart", "perf_cert_checkpoint", true, true);
         report["checkpointRestart"] = restored.Info;
-        if (Env("ADAPTIVE_PERF_CERTIFY_COMPARE_FULL_REPLAY", "1") == "1")
+        Console.WriteLine("C checkpoint restart done");
+        var without = await LiveRunAsync("restartWithoutCheckpoints", "perf_cert_nocheckpoint", false, true);
+        report["restartWithoutCheckpoints"] = without.Info;
+        Console.WriteLine("F restart without checkpoints done");
+        var runs = new[] { full, uninterrupted, restored, without };
+        report["clock"] = new
         {
-            var without = await LiveRunAsync("perf_cert_nocheckpoint", false, true);
-            report["restartWithoutCheckpoints"] = without.Info;
-        }
+            requiredModelVersion = RequiredModelVersion, requiredBarVolume = RequiredBarVolume, coordinatorMode = nameof(AdaptiveClockMode.Fixed13650),
+            effective = runs.ToDictionary(r => r.Name, r => new { modelVersion = r.Info["modelVersion"], barVolume = r.Info["barVolume"] }),
+        };
 
         // ---------------------------------------------------------------- verdict
         var restart = (Dictionary<string, object?>)restored.Info["restart"]!;
+        var fullRestart = (Dictionary<string, object?>)without.Info["restart"]!;
+        if ((bool)fullRestart["continuedFromCheckpoint"]!) failures.Add("the restart without checkpoints continued from a checkpoint");
+        if ((string)fullRestart["status"]! != "Live") failures.Add($"the restart without checkpoints ended recovery as {fullRestart["status"]}");
         if (!(bool)restart["continuedFromCheckpoint"]!) failures.Add("the restart did NOT continue from a checkpoint (full-replay fallback)");
         else if ((long)Convert.ToInt64(restart["ticksReplayed"]) >= Convert.ToInt64(restart["ticksVisibleAtRestart"])) failures.Add("the restart replayed as many ticks as the whole day so far");
         if ((string)restart["status"]! != "Live") failures.Add($"the restarted process ended recovery as {restart["status"]}");
         if ((double)restart["wallSeconds"]! > limit.TotalSeconds) failures.Add($"recovery took {restart["wallSeconds"]} s (limit {limit.TotalSeconds} s)");
-        if ((string)restored.Info["end"]! != (string)uninterrupted.Info["end"]!) failures.Add("tick accounting at the end differs from the uninterrupted run");
 
-        var parity = new Dictionary<string, object>
-        {
-            ["checkpointRestartVsFullReplay"] = Compare(full, restored.Rows, publications: false, 0),
-            ["checkpointRestartVsUninterrupted"] = Compare(uninterrupted.Rows, restored.Rows, publications: true, Convert.ToInt32(restored.Info["lastPublishedBarBeforeRestart"])),
-        };
+        // Every pair of runs: stored content, publications and attestations included.
+        var parity = new Dictionary<string, List<TableResult>>();
+        for (var i = 0; i < runs.Length; i++)
+            for (var j = i + 1; j < runs.Length; j++)
+                parity[$"{runs[i].Name}~{runs[j].Name}"] = Compare(runs[i].Rows, runs[j].Rows, runs[i].PublishedBeforeRestart, runs[j].PublishedBeforeRestart);
         report["parity"] = parity;
-        foreach (var (name, value) in parity)
+        foreach (var (name, tables) in parity)
         {
-            var different = ((List<TableResult>)value).Where(t => !t.Equal).Select(t => t.Table).ToList();
+            var different = tables.Where(t => !t.Equal).Select(t => t.Table).ToList();
             if (different.Count > 0) failures.Add($"{name}: differences in {string.Join(", ", different)}");
         }
 
-        var bars = restored.Rows["bars"].Count;
-        foreach (var table in new[] { "depth5", "optionsDepth5", "optionsDepth5Attestations", "strikes", "strikeAttestations", "closeAtm", "publications" })
-            if (restored.Rows[table].Count == 0) failures.Add($"no {table} rows were produced");
-        foreach (var table in new[] { "strikeAttestations", "publications" })
-            if (restored.Rows[table].Count != bars) failures.Add($"{table}: {restored.Rows[table].Count} rows for {bars} bars");
+        // Exact internal state, before and after the close. Every run against the full replay: equality with one reference is equality between all of them.
+        foreach (var run in runs.Skip(1))
+            foreach (var (moment, reference, state) in new[] { ("before close", full.PreClose, run.PreClose), ("after close", full.PostClose, run.PostClose) })
+                foreach (var (field, value) in reference)
+                {
+                    var (x, y) = (JsonSerializer.Serialize(value), JsonSerializer.Serialize(state[field]));
+                    if (x != y) failures.Add($"{run.Name}: {field} {moment} differs from fullReplay ({Short(x)} / {Short(y)})");
+                }
 
         report["failures"] = failures;
         report["verdict"] = failures.Count == 0 ? "CRITERIA MET on the supplied day" : "NOT CERTIFIED";
-        var path = Path.Combine(outDir, $"certification-{label}-{day:yyyyMMdd}.json");
+        // A new file every time: an earlier report is evidence and is never overwritten.
+        var path = Path.Combine(outDir, $"certification-{label}-{day:yyyyMMdd}-fixed13650-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}.json");
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"{report["verdict"]}{(failures.Count == 0 ? "" : ": " + string.Join("; ", failures))}");
         Console.WriteLine($"WROTE {path}");
@@ -374,11 +483,51 @@ static class CheckpointCertification
 
     sealed record TableResult(string Table, int RowsA, int RowsB, bool Equal, string HashA, string HashB, List<string> FirstDifferences);
 
-    /// <summary>Row-by-row comparison. Publications: the same bars exactly once; the only accepted difference is a bar published after the restart point arriving as unverified (the recovered-bar rule).</summary>
-    static List<TableResult> Compare(Dictionary<string, List<string>> a, Dictionary<string, List<string>> b, bool publications, int publishedBeforeRestart)
+    sealed record RunResult(string Name, Dictionary<string, List<string>> Rows, Dictionary<string, object?> PreClose, Dictionary<string, object?> PostClose, int? PublishedBeforeRestart, Dictionary<string, object?> Info);
+
+    /// <summary>Where reading and processing stand, and what is still waiting. A lost, repeated or differently held tick changes one of these.</summary>
+    static Dictionary<string, object?> State(AdaptiveObserverWorker.LiveState live) => new()
+    {
+        ["lastFetchedRawId"] = live.LastFetchedRawId, ["lastProcessedTickId"] = live.LastProcessedTickId, ["lastProcessedAvailableAt"] = live.LastProcessedAvailableAt,
+        ["partialBar"] = live.Engine.PartialBar, ["partialBarVolume"] = live.Engine.PartialBar.AccumulatedVolume, ["completedBars"] = live.Engine.FutureBars.Count(x => x.IsComplete),
+        ["pendingTicks"] = string.Join(',', live.Pending.OrderBy(x => x.Tick.AvailableAt).ThenBy(x => x.Tick.Id).Select(x => x.Tick.Id)),
+        ["triggerBars"] = live.TriggerBars.ToArray(),
+        ["futuresDepthCursor"] = live.Depth5Feed?.LastFetchedId, ["futuresDepthPending"] = live.Depth5Feed?.PendingCount, ["futuresDepthHealthy"] = live.Depth5Healthy,
+        ["optionsDepthCursor"] = live.OptionsDepth5Feed?.LastFetchedId, ["optionsDepthPending"] = live.OptionsDepth5Feed?.PendingCount, ["optionsDepthHealthy"] = live.OptionsDepth5Healthy,
+        ["unverifiedSidecarBars"] = live.UnverifiedSidecars.Keys.ToArray(), ["recoveryUnverifiedBars"] = live.RecoveryUnverifiedBars.ToArray(),
+        ["unpublishedBars"] = live.UnpublishedBars.Keys.ToArray(), ["recoveredBarsUnpublished"] = live.RecoveredBarsUnpublished,
+    };
+
+    static object AssemblyIdentity(Assembly assembly)
+    {
+        var build = BuildIdentity.Current(assembly);
+        return new { assembly = assembly.GetName().Name, build.SourceBranch, build.CommitSha, build.BuildUtc, sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(assembly.Location))) };
+    }
+
+    static string Short(string text) => text.Length <= 120 ? text : text[..120] + "...";
+
+    /// <summary>Runs before anything is touched: the comparison must reject what it claims to reject, otherwise no verdict may be produced.</summary>
+    static void CheckComparator()
+    {
+        static string Publication(int bar, bool verified) => $"BarSeq={bar}|SessionId=1|Verified={(verified ? "true" : "false")}";
+        static Dictionary<string, List<string>> Set(params string[] publications) => new() { ["publications"] = publications.ToList() };
+        var good = Set(Publication(1, true), Publication(2, true));
+        var late = Set(Publication(1, true), Publication(2, false));
+        static bool Equal(Dictionary<string, List<string>> a, Dictionary<string, List<string>> b, int? restartA = null, int? restartB = null) => Compare(a, b, restartA, restartB).All(t => t.Equal);
+        if (!Equal(good, good) || !Equal(good, late, restartB: 1) || !Equal(late, good, restartA: 1)
+            || Equal(good, late) || Equal(good, late, restartA: 1) || Equal(good, late, restartB: 2)
+            || Equal(good, Set(Publication(1, true))) || Equal(Set(Publication(1, true)), good) || Equal(good, Set(Publication(1, true), Publication(1, true)))
+            || Equal(new() { ["bars"] = ["BarSeq=1|Close=1"] }, new() { ["bars"] = ["BarSeq=1|Close=2"] }, 0, 0))
+            throw new InvalidOperationException("The certification comparison failed its own check. Nothing was run.");
+    }
+
+    /// <summary>Row-by-row comparison. Publications: the same bars exactly once; the only accepted difference is a bar after a run's own restart point published by that run as unverified (the recovered-bar rule).</summary>
+    static List<TableResult> Compare(Dictionary<string, List<string>> a, Dictionary<string, List<string>> b, int? restartA, int? restartB)
     {
         static string Hash(List<string> rows) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', rows))))[..16];
         static int Bar(string row) => int.Parse(row.Split('|').First(p => p.StartsWith("BarSeq=", StringComparison.Ordinal))[7..]);
+        static bool Recovered(string unverified, string verified, int? restart) => restart is { } point && Bar(unverified) > point
+            && unverified.Contains("Verified=false", StringComparison.Ordinal) && verified.Contains("Verified=true", StringComparison.Ordinal);
         var results = new List<TableResult>();
         foreach (var (table, rows) in a)
         {
@@ -387,12 +536,11 @@ static class CheckpointCertification
             var differences = new List<string>();
             if (table == "publications")
             {
-                if (!publications) continue;                  // a pure replay publishes every bar as recovered: not comparable
-                equal = rows.Select(Bar).SequenceEqual(other.Select(Bar)) && other.Select(Bar).Distinct().Count() == other.Count;
+                equal = rows.Select(Bar).SequenceEqual(other.Select(Bar)) && rows.Select(Bar).Distinct().Count() == rows.Count;
                 foreach (var (x, y) in rows.Zip(other).Where(p => p.First != p.Second))
                 {
                     differences.Add($"{x} -> {y}");
-                    if (Bar(y) <= publishedBeforeRestart || !y.Contains("Verified=false", StringComparison.Ordinal)) equal = false;
+                    if (!Recovered(y, x, restartB) && !Recovered(x, y, restartA)) equal = false;
                 }
             }
             else if (!equal)
@@ -407,23 +555,27 @@ static class CheckpointCertification
         return results;
     }
 
-    /// <summary>Every persisted market row of the session, without surrogate keys and write instants.</summary>
+    /// <summary>Every persisted market row of the session, the session's frozen contract included, without surrogate keys and write instants.</summary>
     static async Task<Dictionary<string, List<string>>> DumpAsync(DbContextOptions<AdaptiveObserverDbContext> options, long sessionId)
     {
         await using var db = new AdaptiveObserverDbContext(options);
         static bool Written(PropertyInfo p) => p.Name == "Id" || (p.PropertyType == typeof(DateTimeOffset) || p.PropertyType == typeof(DateTimeOffset?))
             && new[] { "Created", "Computed", "Attested", "Verified", "Published", "Recorded", "Updated", "Persisted", "Occurred", "Detected" }.Any(p.Name.Contains);
+        // Wall-clock instants of the writing process; whether they were set at all must still agree.
+        static string Text(PropertyInfo p, object? value) => p.Name is nameof(AdaptiveSessionStateRow.ResidualAnchorCompletedAtUtc) or nameof(AdaptiveSessionSupplementalRow.ResolvedAtUtc)
+            ? value is null ? "null" : "set" : JsonSerializer.Serialize(value);
         async Task<List<string>> Rows<T>(IQueryable<T> query) where T : class
         {
             var properties = typeof(T).GetProperties().Where(p => !Written(p)).OrderBy(p => p.Name).ToArray();
             var session = typeof(T).GetProperty("SessionId");
             return (await query.AsNoTracking().ToListAsync()).Where(row => session is null || Convert.ToInt64(session.GetValue(row)) == sessionId)
-                .Select(row => string.Join('|', properties.Select(p => $"{p.Name}={JsonSerializer.Serialize(p.GetValue(row))}"))).Order(StringComparer.Ordinal).ToList();
+                .Select(row => string.Join('|', properties.Select(p => $"{p.Name}={Text(p, p.GetValue(row))}"))).Order(StringComparer.Ordinal).ToList();
         }
 
         // Prior-session seeds share these tables; only the certified session is compared.
         return new()
         {
+            ["session"] = await Rows(db.Sessions.Where(x => x.Id == sessionId)), ["sessionSupplemental"] = await Rows(db.SessionSupplemental.Where(x => x.SessionId == sessionId)),
             ["bars"] = await Rows(db.FutureBars.Where(x => x.SessionId == sessionId)), ["rolling"] = await Rows(db.RollingStates.Where(x => x.SessionId == sessionId)),
             ["bands"] = await Rows(db.OptionBandBars.Where(x => x.SessionId == sessionId)), ["residuals"] = await Rows(db.OptionResidualBars.Where(x => x.SessionId == sessionId)),
             ["futures"] = await Rows(db.FuturesSupplemental.Where(x => x.SessionId == sessionId)), ["basis"] = await Rows(db.BasisSupplemental.Where(x => x.SessionId == sessionId)),
@@ -450,6 +602,9 @@ static class CheckpointCertification
     sealed class RestoreLog : ILoggerProvider
     {
         public string? Checkpoint { get; private set; }
+        public List<string> Warnings { get; } = [];
+        public List<string> DatabaseErrors { get; } = [];
+        static bool IsDatabaseError(Exception? e) => e is not null && (e is NpgsqlException or TimeoutException || IsDatabaseError(e.InnerException));
         public ILogger CreateLogger(string category) => new Logger(this, category);
         public void Dispose() { }
 
@@ -461,6 +616,8 @@ static class CheckpointCertification
             {
                 var text = format(state, exception);
                 if (category == typeof(AdaptiveStateRecoveryService).FullName && text.Contains("continues from checkpoint", StringComparison.Ordinal)) { owner.Checkpoint = text; Console.WriteLine(text); }
+                if (level >= LogLevel.Warning) lock (owner.Warnings) owner.Warnings.Add($"{text} {exception?.Message}".TrimEnd());
+                if (level >= LogLevel.Warning && IsDatabaseError(exception)) lock (owner.Warnings) owner.DatabaseErrors.Add($"{text} {exception!.Message}");
                 if (level >= LogLevel.Error) Console.Error.WriteLine($"{category}: {text} {exception?.Message}");
             }
         }

@@ -3,5 +3,6 @@
   <ItemGroup>
     <ProjectReference Include="../../NiftySignal.Host/NiftySignal.Host.csproj" />
     <ProjectReference Include="../../NiftySignal.Dashboard/NiftySignal.Dashboard.csproj" />
+    <ProjectReference Include="../../NiftySignal.ExecutionService/NiftySignal.ExecutionService.csproj" />
   </ItemGroup>
 </Project>

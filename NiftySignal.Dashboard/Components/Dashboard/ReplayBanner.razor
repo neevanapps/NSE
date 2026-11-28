@@ -1,0 +1,37 @@
+@implements IDisposable
+@using NiftySignal.Dashboard.Services
+@inject IServiceProvider Services
+
+@* Renders nothing outside replay mode. Fixed to the bottom of the window so it stays visible over every panel. *@
+@if (_clock is not null)
+{
+    <div data-testid="replay-banner" role="status" style="position:fixed;left:0;right:0;bottom:0;z-index:2000;padding:10px 16px;background:#b45309;color:#fff;font-weight:700;text-align:center;letter-spacing:.04em">
+        REPLAY MODE — recorded market data, simulated time, paper only ·
+        @if (_clock.Published)
+        {
+            <span data-testid="replay-time">@_clock.UtcNow.ToOffset(TimeSpan.FromHours(5.5)).ToString("ddd dd-MMM-yyyy HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) IST</span>
+        }
+        else
+        {
+            <span data-testid="replay-time">no simulated time yet</span>
+        }
+        @if (_clock.Problem is { } problem)
+        {
+            <span> · @problem</span>
+        }
+    </div>
+    <div style="height:48px"></div>
+}
+
+@code {
+    ReplayDashboardClock? _clock;
+    Timer? _tick;
+
+    protected override void OnInitialized()
+    {
+        _clock = DashboardClock.From(Services) as ReplayDashboardClock;
+        if (_clock is not null) _tick = new Timer(_ => _ = InvokeAsync(StateHasChanged), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    public void Dispose() => _tick?.Dispose();
+}

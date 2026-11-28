@@ -17,9 +17,9 @@ public sealed class AdaptiveScreenshotRenderer(IOptions<AdaptiveScreenshotOption
 {
     public const string AuthenticationScheme = "AdaptiveCapture";
 
-    /// <summary>The stable identities of the primary research grids (data-grid attributes in AdaptiveObserverPanel), in the order they must appear: the Futures summary, the three TOTAL Market Summary grids (ITM-shifted, ATM, OTM-shifted) and the
-    /// residual grid. Option Price Averages is not captured: it quotes the live market, not the pinned bar.</summary>
-    public static readonly IReadOnlyList<string> RequiredGrids = ["summary-futures", "summary-total-itm", "summary-total", "summary-total-otm", "residual-compact"];
+    /// <summary>The stable identities of the primary research grids (data-grid attributes in AdaptiveObserverPanel), in the order they must appear: the Futures summary, the three TOTAL Market Summary grids (ITM-shifted, ATM, OTM-shifted).
+    /// Option Price Averages is not captured: it quotes the live market, not the pinned bar.</summary>
+    public static readonly IReadOnlyList<string> RequiredGrids = ["summary-futures", "summary-total-itm", "summary-total", "summary-total-otm"];
 
     /// <summary>Grids that must NOT be in a capture: presentation grids that were removed (the ATM / ITM / OTM summaries, and the three bar-wise grids).</summary>
     public static readonly IReadOnlyList<string> ForbiddenGrids =

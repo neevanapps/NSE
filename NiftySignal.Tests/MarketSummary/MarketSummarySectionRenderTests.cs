@@ -115,20 +115,10 @@ public class MarketSummarySectionRenderTests
         Assert.Equal(2, Regex.Matches(html, "<table").Count);
         foreach (var w in new[] { "5 Bars", "10 Bars", "50 Bars", "100 Bars", "Day" }) Assert.Contains($"data-window=\"{w}\"", html);
         Assert.Contains("10/10 – FULL", html);
-        Assert.Contains("IV Dir (Inv)", html);
-        Assert.Contains("Delta Dir", html);
-        Assert.DoesNotContain("Delta Dir (Inv)", html);
-        Assert.Contains("Vega Dir (Inv)", html);
-    }
-
-    [Fact]
-    public async Task Render_DeltaIsScaledBy100ForDisplayOnly()
-    {
-        var html = await RenderAsync(View(20, asymmetricDelta: true));
-        // CE contracts: DeltaStart .42 -> DeltaEnd .45 (+0.03); PE contracts .42 -> .43 (+0.01); Delta Dir = CE - PE = 0.02 raw => displayed +2.00 (raw, not inverted)
-        Assert.Contains(">2.00 (", html);
-        Assert.DoesNotContain(">-2.00 (", html);
-        Assert.DoesNotContain("0.02 (", html);
+        Assert.Contains("IV Chg% Dir", html);
+        Assert.Contains("Delta Chg% Dir", html);
+        Assert.Contains("Vega Chg% Dir", html);
+        Assert.DoesNotContain("Dir (Inv)", html);
     }
 
     [Fact]
@@ -185,7 +175,7 @@ public class MarketSummarySectionRenderTests
         File.WriteAllText(Path.Combine(dir, "summary-partial.html"), Page(partial));
     }
 
-    // ---- Greek Delta Direction is displayed RAW (CE - PE); IV / Vega stay inverted (owner decision 2026-11-24) ----
+    // ---- IV / Delta / Vega cells: percentage points of the per-contract mean, in all three Total grids ----
 
     static MarketSummaryView DeltaView(double? ceEnd, double? peEnd, int bars = 10)
     {
@@ -217,42 +207,50 @@ public class MarketSummarySectionRenderTests
             (Regex.Match(m.Groups[1].Value, "class=\"([^\"]*)\"").Groups[1].Value, Regex.Match(m.Groups[1].Value, "data-sign=\"([^\"]*)\"").Groups[1].Value, m.Groups[2].Value)).ToList();
     }
 
-    // CE ΔDelta = ceEnd - 0.42, PE ΔDelta = peEnd - 0.42 (all contracts identical) -> raw Direction = CE - PE
+    // session start: IV 12, Delta .42, Vega 5 for every contract. CE ends: IV 13, Delta ceEnd, Vega 5.5; PE ends: IV 12.5, Delta peEnd, Vega 5.2
     [Theory]
-    [InlineData(0.45, 0.43, "2.00 (", "pos")]     // +0.03 - +0.01 = +0.02 -> displayed +2.00
-    [InlineData(0.43, 0.45, "-2.00 (", "neg")]    // +0.01 - +0.03 = -0.02 -> displayed -2.00
-    [InlineData(0.45, 0.45, "0.00 (", "zero")]    // zero stays zero: never "-0.00", never tinted
-    [InlineData(null, null, "—", "none")]         // no Greek data: unavailable, never zero
-    public async Task TotalSummary_DeltaDir_IsRaw_InAllThreeTotalGrids_AndIvVegaStayInverted(double? ceEnd, double? peEnd, string expectedPrefix, string sign)
+    [InlineData(0.45, 0.43, "+4.76 pp", "pos")]      // 100*(.03 - .01)/.42
+    [InlineData(0.43, 0.45, "-4.76 pp", "neg")]
+    [InlineData(0.45, 0.45, "0.00 pp", "zero")]      // a genuine zero: never "-0.00", never tinted
+    [InlineData(null, null, "— (CE 0/5 PE 0/5) · no base 10", "none")]   // no Greek data: unavailable, never zero, and the missing Day baselines are counted
+    public async Task TotalSummary_GreekCells_ArePercentagePoints_InAllThreeTotalGrids(double? ceEnd, double? peEnd, string expected, string sign)
     {
-        var view = DeltaView(ceEnd, peEnd);
-        var html = await RenderAsync(view);
-        var calc = new[] { ("summary-total-itm", view.Lower!), ("summary-total", view.Grids.Single(g => g.Kind == GridKind.Total)), ("summary-total-otm", view.Upper!) };
-        foreach (var (grid, summary) in calc)
-            foreach (var w in new[] { "5 Bars", "10 Bars" })
-            {
-                var cells = TotalCells(html, grid, w);
-                var row = summary.Rows.Single(r => r.Window.Name == w).Direction!;
-                Assert.StartsWith(expectedPrefix, cells[10].Text);               // ×100 once, raw sign
-                Assert.Equal(sign, cells[10].Sign);
-                if (expectedPrefix != "—") Assert.DoesNotContain("-0.00", cells[10].Text);
-                // IV and Vega: still displayed inverted (displayed = -raw), Vega also ×100 once
-                Assert.StartsWith(RatioFormat.Cell(new RatioPart(DirectionDisplay.Invert(row.Iv).Raw, DirectionDisplay.Invert(row.Iv).Num, row.Iv.Den), 2), cells[9].Text);
-                var vegaInv = DirectionDisplay.Invert(row.Vega);
-                Assert.StartsWith(RatioFormat.Cell(new RatioPart(DisplayScale.Times100(vegaInv.Raw), vegaInv.Num, vegaInv.Den), 2), cells[11].Text);
-            }
-        Assert.Contains("Delta Dir", html); Assert.DoesNotContain("Delta Dir (Inv)", html);
+        var html = await RenderAsync(DeltaView(ceEnd, peEnd));
+        foreach (var grid in new[] { "summary-total-itm", "summary-total", "summary-total-otm" })
+        {
+            var cells = TotalCells(html, grid, "Day");
+            Assert.Equal(expected, cells[10].Text);                                     // Delta
+            Assert.Equal(sign, cells[10].Sign);
+            Assert.Equal("+4.17 pp", cells[9].Text);                                    // IV: 100*(1 - .5)/12, not inverted
+            Assert.Equal("+6.00 pp", cells[11].Text);                                   // Vega: 10% - 4%
+        }
+
+        Assert.Contains("session start → end of bar 10", html);
     }
 
     [Fact]
-    public void SourceGuard_NoDeltaDirectionInversion_ButIvVegaMicroDevStillInverted()
+    public async Task TotalSummary_PartialGreekBasket_IsMarkedAndExplained()
+    {
+        var listed = Enumerable.Range(0, 11).Select(i => 25_750d + i * 50).Select(x => new ListedStrike(x, $"CE{x:0}", $"PE{x:0}")).ToList();
+        var view = DeltaView(0.45, 0.43);
+        var basket = view.Basket!;
+        var history = new ContractHistory(basket.Contracts.Select(c => new ContractBar(1, c.Token!, c.IsCall, 100, 105, 500, 20, 100, 90, 10, 10, 1000, 1010,
+            c.Token == "CE25900" ? null : 12, 13, 0.42, 0.43, 5, 5.5, 0.1, 0.2, 10, 10, 50)), new Dictionary<int, double> { [1] = 30d });
+        var html = await RenderAsync(view with { Grids = OptionSummaryCalculator.ComputeAll(basket, history, 1) });
+        var cell = TotalCells(html, "summary-total", "Day")[9];
+        // Day: that contract's first valid IV is the end of bar 1 itself, so it has a (delayed) baseline and nothing to compare yet
+        Assert.EndsWith(" pp · partial CE 4/5 PE 5/5 · late base 1", cell.Text);
+        Assert.Contains("[CE25900]: first valid observation of the session is the end of bar 1 itself", html);
+        Assert.Contains("CE 25900 [CE25900] end of bar 1 DELAYED", html);
+    }
+
+    [Fact]
+    public void SourceGuard_NoGreekDirectionIsInvertedInTheDashboard()
     {
         var dash = Path.Combine(TradingModelTests.RepoRoot(), "NiftySignal.Dashboard");
         var src = string.Join(Environment.NewLine, Directory.EnumerateFiles(dash, "*.*", SearchOption.AllDirectories)
             .Where(f => (f.EndsWith(".razor") || f.EndsWith(".cs")) && !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
             .Select(File.ReadAllText));
-        Assert.DoesNotMatch(@"(Invert|InvertDirectionOnly)\(\s*[\w.]*\.Delta\s*\)", src);
-        // the Options Core Direction grid (its own IV / Vega inversion) was removed by decision A8; the market-summary grids keep the inversion
-        Assert.Contains("Invert(d.Iv)", src); Assert.Contains("Invert(d.Vega)", src);
+        Assert.DoesNotMatch(@"Invert\w*\(\s*[\w.]*\.(Iv|Delta|Vega)\s*\)", src);
     }
 }

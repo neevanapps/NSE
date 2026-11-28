@@ -11,9 +11,12 @@ namespace NiftySignal.Dashboard.Services;
 /// </summary>
 public sealed class AdaptiveObserverDataService(
     IDbContextFactory<AdaptiveObserverDbContext> dbFactory,
-    ILogger<AdaptiveObserverDataService> logger)
+    ILogger<AdaptiveObserverDataService> logger,
+    DashboardClock? clock = null)
 {
     static readonly TimeSpan IstOffset = TimeSpan.FromHours(5.5);
+
+    readonly DepthDiagnosticsLog _depthLog = new(logger);
 
     long? _notifiedSessionId;
     int? _notifiedBarSeq;
@@ -54,6 +57,16 @@ public sealed class AdaptiveObserverDataService(
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         return await db.Runtime.AsNoTracking().SingleOrDefaultAsync(x => x.SessionId == sessionId, ct);
+    }
+
+    /// <summary>Replay mode's session selector: the newest session of every trade date BEFORE the given day (a later date would show the replay's future), newest first.</summary>
+    public async Task<IReadOnlyList<AdaptiveSessionStateRow>> LoadSessionsBeforeAsync(DateOnly day, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var rows = await db.Sessions.AsNoTracking()
+            .Where(x => x.TradeDate < day && (x.ModelVersion == OpeningVolumeProjectionV1.ModelVersion || x.ModelVersion == AdaptiveFixedClockV1.ModelVersion))
+            .ToListAsync(ct);
+        return rows.GroupBy(x => x.TradeDate).Select(g => g.OrderByDescending(x => x.Id).First()).OrderByDescending(x => x.TradeDate).ToList();
     }
 
     public async Task<AdaptiveObserverSnapshot?> LoadSnapshotAsync(int requestedRows, CancellationToken ct = default, long? captureSessionId = null, int? throughBarSeq = null)
@@ -357,20 +370,22 @@ public sealed class AdaptiveObserverDataService(
         IReadOnlyDictionary<int, AdaptiveFuturesDepth5Row> futuresDepth;
         IReadOnlyList<AdaptiveOptionsDepth5Row> optionDepth = [];
         string? depthNote = null;
+        var futuresWithheld = new Dictionary<int, string>();
+        var optionWithheld = new List<(string Token, int BarSeq, string Reason)>();
         await using (var depthDb = await dbFactory.CreateDbContextAsync(ct))
         {
-            futuresDepth = await LoadFuturesDepth5Async(depthDb, sessionId, bars.Select(x => x.BarSeq).ToArray(), ct);
+            futuresDepth = await LoadFuturesDepth5Async(depthDb, sessionId, bars.Select(x => x.BarSeq).ToArray(), ct, futuresWithheld);
             if (tokens.Count > 0)
             {
                 var verified = await VerifiedOptionsDepth5.LoadAsync(depthDb, sessionId, endBarSeq, ct);
                 if (verified.TablePending) depthNote = "option depth unavailable: verification tables unreadable";
-                optionDepth = await LoadOptionDepth5Async(depthDb, sessionId, 1, endBarSeq, tokens, ct);
+                optionDepth = await LoadOptionDepth5Async(depthDb, sessionId, 1, endBarSeq, tokens, ct, optionWithheld);
                 if (!verified.TablePending && optionDepth.Count == 0) depthNote = "option depth unavailable: no attested options-depth5 rows (flag off, or restart verification pending)";
             }
         }
 
         var futures = bars.ToDictionary(b => b.BarSeq, b => MarketSummaryMapper.FuturesBarOf(b, sup.GetValueOrDefault(b.BarSeq)));
-        var depthHistory = new NiftySignal.MarketSummary.DepthHistory(optionDepth.Select(r => (r.Token, Depth5Ratios.ToDepthBar(r))));
+        var depthHistory = new NiftySignal.MarketSummary.DepthHistory(optionDepth.Select(r => (r.Token, Depth5Ratios.ToDepthBar(r))), optionWithheld);
         var futuresDepthBars = futuresDepth.Values.Select(Depth5Ratios.ToDepthBar).Where(x => x is not null).ToDictionary(x => x!.BarSeq, x => x!);
         // A4: strike bars recovery found disagreeing with the reconstruction are withheld (a coverage gap, never a normal observation) and listed in the view.
         var unverifiedNotes = new List<string>();
@@ -384,7 +399,8 @@ public sealed class AdaptiveObserverDataService(
         }
 
         stored = unverified.Exclude(stored).ToList();
-        var history = new NiftySignal.MarketSummary.ContractHistory(MarketSummaryMapper.ContractBars(stored, tokens, catalog.Expiry, endBarSeq), bars.ToDictionary(b => b.BarSeq, b => b.DurationSeconds));
+        var history = new NiftySignal.MarketSummary.ContractHistory(MarketSummaryMapper.ContractBars(stored, tokens, catalog.Expiry, endBarSeq), bars.ToDictionary(b => b.BarSeq, b => b.DurationSeconds),
+            bars.ToDictionary(b => b.BarSeq, b => (b.StartAvailableAtUtc, b.EndAvailableAtUtc)));
         // The boundaries of each window (start of its first bar, end of the target bar) for the as-of VIX alignment; bars are completed bars through the target only.
         var startOf = bars.ToDictionary(b => b.BarSeq, b => b.StartAvailableAtUtc);
         var endOf = bars.ToDictionary(b => b.BarSeq, b => b.EndAvailableAtUtc);
@@ -395,14 +411,16 @@ public sealed class AdaptiveObserverDataService(
                 from >= 1 && startOf.TryGetValue(from, out var s) ? s : null,
                 endOf.TryGetValue(endBarSeq, out var e) ? e : null);
         }).ToList();
-        return new MarketSummaryView(endBarSeq, basket, NiftySignal.MarketSummary.FuturesSummaryCalculator.Compute(futures, endBarSeq),
+        var zeroDuration = NiftySignal.MarketSummary.ZeroDurationBars.Verified(
+            bars.Select(b => new NiftySignal.MarketSummary.BarFormation(b.BarSeq, b.StartAvailableAtUtc, b.EndAvailableAtUtc, b.DurationSeconds, b.FirstSourceTickId, b.LastSourceTickId)));
+        var view = new MarketSummaryView(endBarSeq, basket, NiftySignal.MarketSummary.FuturesSummaryCalculator.Compute(futures, endBarSeq),
             NiftySignal.MarketSummary.OptionSummaryCalculator.ComputeAll(basket, history, endBarSeq), null, instants)
         {
             Unverified = unverifiedNotes,
-            FuturesDepth = NiftySignal.MarketSummary.DepthSummaryCalculator.Futures(futuresDepthBars, endBarSeq),
-            TotalDepth = NiftySignal.MarketSummary.DepthSummaryCalculator.Direction(basket, NiftySignal.MarketSummary.GridKind.Total, depthHistory, endBarSeq),
-            LowerDepth = NiftySignal.MarketSummary.DepthSummaryCalculator.Direction(lowerBasket, NiftySignal.MarketSummary.GridKind.Total, depthHistory, endBarSeq),
-            UpperDepth = NiftySignal.MarketSummary.DepthSummaryCalculator.Direction(upperBasket, NiftySignal.MarketSummary.GridKind.Total, depthHistory, endBarSeq),
+            FuturesDepth = NiftySignal.MarketSummary.DepthSummaryCalculator.Futures(futuresDepthBars, endBarSeq, futuresWithheld),
+            TotalDepth = NiftySignal.MarketSummary.DepthSummaryCalculator.Direction(basket, NiftySignal.MarketSummary.GridKind.Total, depthHistory, endBarSeq, zeroDuration),
+            LowerDepth = NiftySignal.MarketSummary.DepthSummaryCalculator.Direction(lowerBasket, NiftySignal.MarketSummary.GridKind.Total, depthHistory, endBarSeq, zeroDuration),
+            UpperDepth = NiftySignal.MarketSummary.DepthSummaryCalculator.Direction(upperBasket, NiftySignal.MarketSummary.GridKind.Total, depthHistory, endBarSeq, zeroDuration),
             DepthNote = depthNote,
             CloseAtmStrike = centre,
             CloseAtmSource = closeAtmSource,
@@ -411,6 +429,8 @@ public sealed class AdaptiveObserverDataService(
             UpperBasket = upperBasket,
             Upper = NiftySignal.MarketSummary.OptionSummaryCalculator.Compute(upperBasket, NiftySignal.MarketSummary.GridKind.Total, history, endBarSeq),
         };
+        _depthLog.Observe(sessionId, view, startOf, endOf);
+        return view;
     }
 
     /// <summary>Bars (of the displayed range) whose sidecar carries a durable failed-verification marker. Tolerates a not-yet-migrated schema.</summary>
@@ -436,7 +456,7 @@ public sealed class AdaptiveObserverDataService(
     /// (Dashboard started before the Host migrated) or a flag-off Host simply has no rows: every value is then unavailable, never zero.
     /// </summary>
     static async Task<IReadOnlyDictionary<int, AdaptiveFuturesDepth5Row>> LoadFuturesDepth5Async(
-        AdaptiveObserverDbContext db, long sessionId, int[] seqs, CancellationToken ct)
+        AdaptiveObserverDbContext db, long sessionId, int[] seqs, CancellationToken ct, IDictionary<int, string>? withheld = null)
     {
         if (seqs.Length == 0) return new Dictionary<int, AdaptiveFuturesDepth5Row>();
         try
@@ -446,6 +466,8 @@ public sealed class AdaptiveObserverDataService(
             var rows = await db.FuturesDepth5.AsNoTracking()
                 .Where(x => x.SessionId == sessionId && x.MetricsVersion == version && seqs.Contains(x.BarSeq))
                 .ToListAsync(ct);
+            if (withheld is not null)
+                foreach (var row in rows.Where(x => invalid.Contains(x.BarSeq))) withheld[row.BarSeq] = "marked unverified";
             return rows.Where(x => !invalid.Contains(x.BarSeq)).GroupBy(x => x.BarSeq).ToDictionary(g => g.Key, g => g.First());
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
@@ -456,10 +478,11 @@ public sealed class AdaptiveObserverDataService(
 
     /// <summary>Attested option depth rows (options-depth5-v1) of the given tokens over a bar range. Fails closed: no attestation, a marker, changed values or an unreadable table all yield NO row (unavailable).</summary>
     static async Task<IReadOnlyList<AdaptiveOptionsDepth5Row>> LoadOptionDepth5Async(
-        AdaptiveObserverDbContext db, long sessionId, int fromBar, int throughBar, IReadOnlyCollection<string> tokens, CancellationToken ct)
+        AdaptiveObserverDbContext db, long sessionId, int fromBar, int throughBar, IReadOnlyCollection<string> tokens, CancellationToken ct,
+        ICollection<(string Token, int BarSeq, string Reason)>? withheld = null)
     {
         if (throughBar < 1 || tokens.Count == 0) return [];
-        return await VerifiedOptionsDepth5.LoadServedRowsAsync(db, sessionId, Math.Max(1, fromBar), throughBar, ct, tokens);
+        return await VerifiedOptionsDepth5.LoadServedRowsAsync(db, sessionId, Math.Max(1, fromBar), throughBar, ct, tokens, withheld);
     }
 
     /// <summary>Basis sidecar read (approved 5-second freshness already applied to the stored values); same missing-relation tolerance.</summary>
@@ -538,7 +561,7 @@ public sealed class AdaptiveObserverDataService(
 
     async Task<AdaptiveSessionStateRow?> FindTodaySessionAsync(AdaptiveObserverDbContext db, CancellationToken ct)
     {
-        var todayIst = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(IstOffset).DateTime);
+        var todayIst = (clock ?? DashboardClock.Live).TodayIst;
         try
         {
             return await db.Sessions.AsNoTracking()
@@ -548,6 +571,7 @@ public sealed class AdaptiveObserverDataService(
         }
         catch (Exception ex)
         {
+            // PENDING (weekend acceptance): unthrottled; a database outage logs the full stack about every 5 s. Route through PollingFailureLogger.
             logger.LogWarning(ex, "Adaptive dashboard read failed while locating today's session.");
             throw;
         }

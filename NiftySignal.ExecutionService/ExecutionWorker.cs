@@ -66,13 +66,14 @@ public sealed class ExecutionWorker(
         await using var db = NpgsqlDataSource.Create(ledger);
 
         var alerts = new ServiceAlerts(telegram, clock, options.AlertReminder, log);
-        var feed = new DbExecutionFeed(() => new AdaptiveObserverDbContext(observerOptions), () => new NiftySignalDbContext(tradingOptions), options);
+        var feed = new DbExecutionFeed(() => new AdaptiveObserverDbContext(observerOptions), () => new NiftySignalDbContext(tradingOptions), options, log);
         await using var coordinator = new ExecutionCoordinator(options, db, feed, setup.Strategies, setup.Execution, setup.Lots, alerts, clock, log, setup.Disabled);
         // sending runs on its own tasks: a slow Telegram call never delays protection
         var sender = alerts.RunSenderAsync(stoppingToken);
         var outbox = DispatchOutboxAsync(db, coordinator, stoppingToken);
 
         var failures = 0;
+        var cycle = new FailureEpisode(log, clock, "Execution cycle", "Entries and exits are not processed until it recovers; the engine is rebuilt from the journal.");
         try
         {
             while (!stoppingToken.IsCancellationRequested)
@@ -82,13 +83,14 @@ public sealed class ExecutionWorker(
                 {
                     await coordinator.RunCycleAsync(stoppingToken);
                     failures = 0;
+                    cycle.Succeeded();
                     if (!coordinator.IsOwner) delay = TimeSpan.FromSeconds(5);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
                 catch (Exception ex)
                 {
                     failures++;
-                    if (failures <= 3 || failures % 60 == 0) log.LogError(ex, "Execution cycle failed ({Failures} in a row).", failures);
+                    cycle.Failed(ex, $"session {coordinator.Snapshot?.SessionId}, last bar {coordinator.Snapshot?.LastBarSeq}");
                     alerts.Report("cycle", $"execution cycle is failing ({ex.GetType().Name}): entries and exits are NOT being processed until it recovers");
                     delay = TimeSpan.FromMilliseconds(Math.Min(5000, 250 * failures));
                 }
@@ -115,6 +117,7 @@ public sealed class ExecutionWorker(
         if (!(a.Opened || a.Closed || a.OrderRejected || a.PartialFill || a.ExecutionFailure)) return;
         var dispatcher = new AlertDispatcher(db, new TelegramAlertTransport(telegram), a, clock);
         var resolved = false;
+        var episode = new FailureEpisode(log, clock, "Alert dispatch", "Alerts stay in the durable outbox and are retried.", LogLevel.Warning, 150);
         try
         {
             while (!ct.IsCancellationRequested)
@@ -126,10 +129,11 @@ public sealed class ExecutionWorker(
                         if (!resolved) { await dispatcher.ResolveInterruptedAsync(ct); resolved = true; }
                         DispatchReport report;
                         do { report = await dispatcher.DispatchAsync(AlertDispatcher.MaxBatch, ct); } while (report.Claimed >= AlertDispatcher.MaxBatch);
+                        episode.Succeeded();
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-                catch (Exception ex) { log.LogWarning(ex, "Alert dispatch failed; alerts stay in the durable outbox and are retried."); }
+                catch (Exception ex) { episode.Failed(ex); }
 
                 await Task.Delay(TimeSpan.FromSeconds(2), clock, ct);
             }

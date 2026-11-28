@@ -120,9 +120,9 @@ static class CurrentDashboardValidation
             await Expect(page.GetByTestId("market-summary").Locator("table[data-grid]")).ToHaveCountAsync(4);
             await Expect(page.GetByTestId("market-summary-basket")).ToHaveAttributeAsync("data-end-bar", job.TargetBarSeq.ToString());
             await Expect(page.Locator(".adaptive-capture h1")).ToContainTextAsync($"completed bar {job.TargetBarSeq}");
-            await Expect(page.GetByTestId("capture-subtitle")).ToContainTextAsync("TOTAL summaries (ITM-shifted, ATM, OTM-shifted) and CE / PE theoretical residual");
+            await Expect(page.GetByTestId("capture-subtitle")).ToContainTextAsync("TOTAL summaries (ITM-shifted, ATM, OTM-shifted)");
             var grids = await page.EvaluateAsync<string[]>("() => Array.from(document.querySelectorAll('table')).map(t => t.getAttribute('data-grid') || '(unnamed)')");
-            Check(grids.SequenceEqual(new[] { "summary-futures", "summary-total-itm", "summary-total", "summary-total-otm", "residual-compact" }), "fixed-clock capture tables: " + string.Join(", ", grids));
+            Check(grids.SequenceEqual(new[] { "summary-futures", "summary-total-itm", "summary-total", "summary-total-otm" }), "fixed-clock capture tables: " + string.Join(", ", grids));
             foreach (var grid in await page.GetByTestId("market-summary").Locator("table[data-grid]").AllAsync())
                 Check(Regex.IsMatch(await grid.Locator("tbody").InnerTextAsync(), @"[+-]?\d+\.\d+ \("), "a fixed-clock capture grid shows no value");
             await Expect(page.GetByTestId("paper-trading")).ToHaveCountAsync(0);

@@ -490,9 +490,9 @@ public class ResearchDashboardTests
     [Fact]
     public void Renderer_RequiresNamedPrimaryGrids_NotAnExactTableCount()
     {
-        // The four Market Summary grids and the residual grid. The ATM / ITM / OTM summaries (2026-11-02) and the Futures, Core Direction and Option Context grids (decision A8) are removed.
+        // The four Market Summary grids. The ATM / ITM / OTM summaries (2026-11-02) and the Futures, Core Direction and Option Context grids (decision A8) are removed.
         var grids = AdaptiveScreenshotRenderer.RequiredGrids.ToList();
-        Assert.Equal(["summary-futures", "summary-total-itm", "summary-total", "summary-total-otm", "residual-compact"], grids);
+        Assert.Equal(["summary-futures", "summary-total-itm", "summary-total", "summary-total-otm"], grids);
         foreach (var removed in new[] { "futures-compact", "options-core-direction", "options-context" }) Assert.Contains(removed, AdaptiveScreenshotRenderer.ForbiddenGrids);
         Assert.Contains("summary-atm-core", AdaptiveScreenshotRenderer.ForbiddenGrids);
         Assert.DoesNotContain(AdaptiveScreenshotRenderer.ForbiddenGrids, grids.Contains);

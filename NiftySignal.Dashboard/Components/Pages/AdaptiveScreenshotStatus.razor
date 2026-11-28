@@ -33,7 +33,12 @@
     bool _busy;
     bool _interactiveReady;
     string? _message;
-    protected override Task OnInitializedAsync() => ReloadAsync();
+    PollingFailureLogger? _failures;
+    protected override Task OnInitializedAsync()
+    {
+        _failures = Services.GetService<PollingFailureLogger>();       // resolved before any await: the DI scope may be disposed when a read returns
+        return ReloadAsync();
+    }
     protected override void OnAfterRender(bool firstRender)
     {
         // Static SSR cannot dispatch clicks; do not expose enabled controls before the circuit exists.
@@ -42,7 +47,7 @@
     async Task ReloadAsync()
     {
         try { await using var db = await DbFactory.CreateDbContextAsync(); _jobs = await db.ScreenshotJobs.AsNoTracking().OrderByDescending(x => x.Id).Take(50).ToListAsync(); }
-        catch (Exception ex) when (ex is not OperationCanceledException) { Services.GetService<PollingFailureLogger>()?.Report("ScreenshotStatusRead", ex, "jobs list"); _message = $"Status read failed ({ex.GetType().Name}); check migration and Dashboard logs."; }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _failures?.Report("ScreenshotStatusRead", ex, "jobs list"); _message = $"Status read failed ({ex.GetType().Name}); check migration and Dashboard logs."; }
     }
     async Task SendTestAsync()
     {
@@ -58,7 +63,7 @@
             _message = "Pre-live test queued. Refresh to check Sent and Telegram message ID; verify the PNG in Telegram.";
             await ReloadAsync();
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) { Services.GetService<PollingFailureLogger>()?.Report("ScreenshotTestQueue", ex, "pre-live test"); _message = $"Test queue failed ({ex.GetType().Name}); nothing acknowledged as sent."; }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _failures?.Report("ScreenshotTestQueue", ex, "pre-live test"); _message = $"Test queue failed ({ex.GetType().Name}); nothing acknowledged as sent."; }
         finally { _busy = false; }
     }
 }

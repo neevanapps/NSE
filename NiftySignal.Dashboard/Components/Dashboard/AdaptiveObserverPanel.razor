@@ -15,6 +15,19 @@
             <div class="adaptive-subtitle">Watch-only · exact futures adaptive clock · no paper or real orders</div>
         </div>
         <div class="adaptive-controls">
+            @if (!CaptureMode && Clock.IsReplay)
+            {
+                <label title="Replay mode: look at a session recorded before the replayed day, as stored">
+                    Session
+                    <select disabled="@(!_interactiveReady)" aria-label="Replay session" data-testid="replay-session" @onchange="OnHistorySessionChosen">
+                        <option value="" selected="@(_historySessionId is null)">Replay day (live)</option>
+                        @foreach (var past in _historySessions)
+                        {
+                            <option value="@past.Id" selected="@(_historySessionId == past.Id)">@past.TradeDate.ToString("ddd dd-MMM-yyyy", System.Globalization.CultureInfo.InvariantCulture)</option>
+                        }
+                    </select>
+                </label>
+            }
             <label>
                 Rows
                 <select disabled="@(!_interactiveReady)" aria-label="Completed rows" @bind="_rowCount" @bind:after="ReloadAsync">
@@ -398,160 +411,6 @@
         </details>
         }
 
-        <GridSection Title="CE / PE theoretical residual — fixed 09:30 diagnostic">
-            <div class="adaptive-grid-toolbar">
-                <label>
-                    Residual view
-                    <select disabled="@(!_interactiveReady)" aria-label="Residual variant" @bind="_residualVariant">
-                        <option value="BAND">ATM ±2</option>
-                        <option value="ATM">ATM</option>
-                    </select>
-                </label>
-                <span class="adaptive-note">Strike composition is frozen at 09:30 for the entire session.</span>
-            </div>
-
-            @if (!_snapshot.Session.Future0930.HasValue && AdaptiveFixedClockV1.IsFixedClock(_snapshot.Session.ModelVersion))
-            {
-                <div class="adaptive-pending" data-testid="residual-anchor-pending">The 09:30 IST residual anchor is frozen separately from the 09:15 volume clock: residual values are unavailable until it exists (and stay unavailable if its quotes were stale).</div>
-            }
-            <div class="adaptive-anchor-grid">
-                <Metric Label="Future at 09:30" Value="@Fmt(_snapshot.Session.Future0930, 2)" />
-                <Metric Label="Synthetic weekly at 09:30" Value="@Fmt(_snapshot.Session.SyntheticWeeklyUnderlying0930, 2)" />
-                <Metric Label="Diagnostic center" Value="@FmtStrike(_snapshot.Session.ResidualCenterStrike)" />
-                <Metric Label="Components" Value="@ResidualComponentText" />
-            </div>
-
-            @if (!ShowDiagnostic)
-            {
-            <div class="adaptive-table-wrap">
-                <table class="adaptive-table adaptive-table-compact" data-grid="residual-compact">
-                    <thead>
-                    <tr>
-                        <th>Seq</th><th>End IST</th><th>Future Δ09:30</th>
-                        <th>CE Res %</th><th>CE Res Δ%</th><th>PE Res %</th><th>PE Res Δ%</th>
-                        <th>Directional Res %</th><th>Adjacent Directional Res Δ</th><th>Straddle Res %</th>
-                        <th>Direction</th><th>Relation</th><th>Quote Age</th>
-                    </tr>
-                    </thead>
-                    <tbody>
-                    @foreach (var r in SelectedResidualRows)
-                    {
-                        <tr>
-                            <td class="sticky-col">@r.BarSeq</td>
-                            <td>@FmtIst(r.EndAvailableAtUtc)</td>
-                            @if (!r.IsAvailable)
-                            {
-                                <td colspan="11" class="adaptive-pending">Unavailable: @(r.UnavailableReason ?? "diagnostic quotes pending")</td>
-                            }
-                            else
-                            {
-                                var d = DerivedResidual(r.BarSeq);
-                                <td>@FmtSigned(r.FutureChangeFrom0930, 2)</td>
-                                <td class="@Sc((double?)r.CEResidualPct)" data-sign="@RatioFormat.SignName((double?)r.CEResidualPct)">@FmtSigned(r.CEResidualPct, 2)%</td>
-                                <td class="@Sc(d?.CeResidualDeltaPct)">@FmtPctPoints(d?.CeResidualDeltaPct)</td>
-                                <td class="@Sc((double?)r.PEResidualPct)" data-sign="@RatioFormat.SignName((double?)r.PEResidualPct)">@FmtSigned(r.PEResidualPct, 2)%</td>
-                                <td class="@Sc(d?.PeResidualDeltaPct)">@FmtPctPoints(d?.PeResidualDeltaPct)</td>
-                                <td class="@Sc((double?)r.DirectionalResidualPct)" data-sign="@RatioFormat.SignName((double?)r.DirectionalResidualPct)">@FmtSigned(r.DirectionalResidualPct, 2)%</td>
-                                <td class="@Sc(d?.AdjacentDirectionalResidualDelta)">@FmtPctPoints(d?.AdjacentDirectionalResidualDelta)</td>
-                                <td class="@Sc(d?.StraddleResidualPct)">@FmtPctPoints(d?.StraddleResidualPct)</td>
-                                <td>@DirectionText(r.ResidualDirection)</td>
-                                <td>@r.Relationship</td>
-                                <td>@r.MaxQuoteAgeSeconds.ToString("0.00")</td>
-                            }
-                        </tr>
-                    }
-                    @if (SelectedResidualRows.Any(r => r.IsAvailable))
-                    {
-                        var av = SelectedResidualRows.Where(r => r.IsAvailable).ToList();
-                        var dv = av.Select(r => DerivedResidual(r.BarSeq)).ToList();
-                        <tr class="adaptive-avg-row" data-testid="residual-avg">
-                            <td class="sticky-col">AVG</td>
-                            <td>@av.Count rows</td>
-                            <td>@RatioFormat.Plain(RatioAverage.Mean(av.Select(r => (double?)r.FutureChangeFrom0930)), 2)</td>
-                            <td class="@Sc(RatioAverage.Mean(av.Select(r => (double?)r.CEResidualPct)))">@PctAvg(RatioAverage.Mean(av.Select(r => (double?)r.CEResidualPct)))</td>
-                            <td class="@Sc(RatioAverage.Mean(dv.Select(d => d?.CeResidualDeltaPct)))">@PctAvg(RatioAverage.Mean(dv.Select(d => d?.CeResidualDeltaPct)))</td>
-                            <td class="@Sc(RatioAverage.Mean(av.Select(r => (double?)r.PEResidualPct)))">@PctAvg(RatioAverage.Mean(av.Select(r => (double?)r.PEResidualPct)))</td>
-                            <td class="@Sc(RatioAverage.Mean(dv.Select(d => d?.PeResidualDeltaPct)))">@PctAvg(RatioAverage.Mean(dv.Select(d => d?.PeResidualDeltaPct)))</td>
-                            <td class="@Sc(RatioAverage.Mean(av.Select(r => (double?)r.DirectionalResidualPct)))">@PctAvg(RatioAverage.Mean(av.Select(r => (double?)r.DirectionalResidualPct)))</td>
-                            <td class="@Sc(RatioAverage.Mean(dv.Select(d => d?.AdjacentDirectionalResidualDelta)))">@PctAvg(RatioAverage.Mean(dv.Select(d => d?.AdjacentDirectionalResidualDelta)))</td>
-                            <td class="@Sc(RatioAverage.Mean(dv.Select(d => d?.StraddleResidualPct)))">@PctAvg(RatioAverage.Mean(dv.Select(d => d?.StraddleResidualPct)))</td>
-                            <td>—</td><td>—</td>
-                            <td>@RatioFormat.Plain(RatioAverage.Mean(av.Select(r => (double?)r.MaxQuoteAgeSeconds)), 2)</td>
-                        </tr>
-                    }
-                    @if (_day is { BarCount: > 0 } dayR)
-                    {
-                        // Only AVAILABLE residual observations through the boundary count: pre-09:30 unavailable rows are excluded, never zero.
-                        var dr = dayR.ResidualAverage(_residualVariant == "ATM" ? ResidualVariant.Atm : ResidualVariant.AtmPlusMinus2);
-                        <tr class="adaptive-avg-row adaptive-day-avg-row" data-testid="residual-day-avg">
-                            <td class="sticky-col">DAY AVG</td>
-                            <td>@dayR.BarCount bars</td>
-                            <td>@RatioFormat.Plain(dr.FutureChange, 2)</td>
-                            <td class="@Sc(dr.CePct)">@PctAvg(dr.CePct)</td>
-                            <td class="@Sc(dr.CeDeltaPct)">@PctAvg(dr.CeDeltaPct)</td>
-                            <td class="@Sc(dr.PePct)">@PctAvg(dr.PePct)</td>
-                            <td class="@Sc(dr.PeDeltaPct)">@PctAvg(dr.PeDeltaPct)</td>
-                            <td class="@Sc(dr.DirectionalPct)">@PctAvg(dr.DirectionalPct)</td>
-                            <td class="@Sc(dr.AdjacentDirectionalDelta)">@PctAvg(dr.AdjacentDirectionalDelta)</td>
-                            <td class="@Sc(dr.StraddlePct)">@PctAvg(dr.StraddlePct)</td>
-                            <td>—</td><td>—</td>
-                            <td>@RatioFormat.Plain(dr.QuoteAge, 2)</td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-            }
-            else
-            {
-            <div class="adaptive-table-wrap">
-                <table class="adaptive-table">
-                    <thead>
-                    <tr>
-                        <th>Seq</th><th>End IST</th><th>Future Δ09:30</th><th>Center</th>
-                        <th>CE actual Δ</th><th>CE expected Δ</th><th>CE residual</th><th>CE residual %</th>
-                        <th>PE actual Δ</th><th>PE expected Δ</th><th>PE residual</th><th>PE residual %</th>
-                        <th>Directional residual %</th><th>Legacy Bridged Directional Δ</th><th>Direction</th>
-                        <th>Future roll dir</th><th>Relation</th><th>Common residual %</th><th>Quote age s</th>
-                    </tr>
-                    </thead>
-                    <tbody>
-                    @foreach (var r in SelectedResidualRows)
-                    {
-                        <tr>
-                            <td class="sticky-col">@r.BarSeq</td>
-                            <td>@FmtIst(r.EndAvailableAtUtc)</td>
-                            @if (!r.IsAvailable)
-                            {
-                                <td colspan="17" class="adaptive-pending">Unavailable: @(r.UnavailableReason ?? "diagnostic quotes pending")</td>
-                            }
-                            else
-                            {
-                                <td>@FmtSigned(r.FutureChangeFrom0930, 2)</td>
-                                <td>@FmtStrike(r.CenterStrike)</td>
-                                <td>@FmtSigned(r.CEActualChange, 2)</td>
-                                <td>@FmtSigned(r.CEExpectedChange, 2)</td>
-                                <td>@FmtSigned(r.CEResidual, 2)</td>
-                                <td>@FmtSigned(r.CEResidualPct, 2)%</td>
-                                <td>@FmtSigned(r.PEActualChange, 2)</td>
-                                <td>@FmtSigned(r.PEExpectedChange, 2)</td>
-                                <td>@FmtSigned(r.PEResidual, 2)</td>
-                                <td>@FmtSigned(r.PEResidualPct, 2)%</td>
-                                <td>@FmtSigned(r.DirectionalResidualPct, 2)%</td>
-                                <td>@FmtSigned(r.ResidualDelta, 2)%</td>
-                                <td>@DirectionText(r.ResidualDirection)</td>
-                                <td>@DirectionText(r.FuturesRollingDirection)</td>
-                                <td>@r.Relationship</td>
-                                <td>@FmtSigned(r.CommonResidualPct, 2)%</td>
-                                <td>@r.MaxQuoteAgeSeconds.ToString("0.00")</td>
-                            }
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-            }
-        </GridSection>
     }
 </section>
 
@@ -573,7 +432,6 @@
     int _rowCount = 10;
     string _optionSide = "BOTH";
     string _measurement = "NOTIONAL";
-    string _residualVariant = "BAND";
     // Fixed-strike Options history: the selection state machine, the frozen strike catalog and the currently displayed history.
     readonly FixedStrikeSelection _sel = new();
     FixedStrikeCatalog? _catalog;
@@ -597,7 +455,7 @@
         _ceQuote = _peQuote = null;
         var target = _snapshot?.Futures.FirstOrDefault()?.Bar;
         if (_fixed is null || _snapshot is null || target is null) { return; }
-        DateTimeOffset? boundary = CaptureMode ? target.EndAvailableAtUtc : DateTimeOffset.UtcNow;
+        DateTimeOffset? boundary = CaptureMode || _historySessionId is not null ? target.EndAvailableAtUtc : Clock.UtcNow;
         await ReadAvgQuotesAsync(target.BarSeq, boundary!.Value, ct);
         _avgPrice = OptionPriceAverages.Build(_fixed, target.BarSeq, boundary, _ceQuote, _peQuote);
     }
@@ -612,7 +470,7 @@
         try
         {
             if (_avgPrice is not { } view || _fixed is null || _snapshot is null) { return; }
-            var now = DateTimeOffset.UtcNow;
+            var now = Clock.UtcNow;
             if (Environment.TickCount64 - _quotesReadAt >= QuoteRereadMilliseconds) { await ReadAvgQuotesAsync(view.TargetBarSeq, now, ct); }
             _avgPrice = OptionPriceAverages.Build(_fixed, view.TargetBarSeq, now, _ceQuote, _peQuote);
         }
@@ -625,7 +483,7 @@
         _quotesReadAt = Environment.TickCount64;
         try
         {
-            if (Services.GetService(typeof(AdaptiveQuoteAsOfService)) is AdaptiveQuoteAsOfService asOf)
+            if (_quoteReads is { } asOf)
             {
                 var q = await asOf.LoadBoundaryQuotesAsync(_snapshot.Session, [new AdaptiveQuoteAsOfService.BoundaryRequest(barSeq, boundary, _fixed.Contract.CeToken, _fixed.Contract.PeToken)], ct);
                 if (q.TryGetValue(barSeq, out var bq)) { _ceQuote = bq.Ce; _peQuote = bq.Pe; }
@@ -635,7 +493,7 @@
         catch (Exception ex)
         {
             // quotes unavailable: the averages still render, but the failure is logged with its session / bar / strike context (deduplicated per cooldown)
-            Services.GetService<PollingFailureLogger>()?.Report("OptionAverageQuoteRead", ex, $"session={_snapshot.Session.Id}, bar={barSeq}, strike={_fixed.Contract.Strike:0}, CE={_fixed.Contract.CeToken}, PE={_fixed.Contract.PeToken}");
+            _failures?.Report("OptionAverageQuoteRead", ex, $"session={_snapshot.Session.Id}, bar={barSeq}, strike={_fixed.Contract.Strike:0}, CE={_fixed.Contract.CeToken}, PE={_fixed.Contract.PeToken}");
         }
     }
     // DAY AVG inputs (all completed bars of the session through the current boundary); reloaded only when the completed bar or the selected strike changes, never on a quote tick.
@@ -644,10 +502,27 @@
     MarketSummaryView? _summary;
     string? _summaryKey;
     long? _selSession;
+    // Never disposed: a SemaphoreSlim without a wait handle holds nothing, and a late event must not meet a disposed gate.
     readonly SemaphoreSlim _reloadGate = new(1, 1);
-    PeriodicTimer? _headerTimer;
-    CancellationTokenSource? _cts;
+    readonly CancellationTokenSource _lifetime = new();
+    CancellationToken _stopped;                       // captured once: stays readable after _lifetime is disposed
     Task? _headerLoop;
+
+    // Optional services, resolved while the component is being created. The DI scope is already marked disposed while its components are being disposed,
+    // so nothing that can still be running then (header loop, reload, quote read, failure logging) may ask the provider for anything.
+    PollingFailureLogger? _failures;
+    VixSummaryService? _vix;
+    AdaptiveQuoteAsOfService? _quoteReads;
+    DashboardClock Clock = DashboardClock.Live;
+
+    protected override void OnInitialized()
+    {
+        _stopped = _lifetime.Token;
+        _failures = Services.GetService<PollingFailureLogger>();
+        _vix = Services.GetService<VixSummaryService>();
+        _quoteReads = Services.GetService<AdaptiveQuoteAsOfService>();
+        Clock = DashboardClock.From(Services);
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -674,16 +549,19 @@
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                Services.GetService<PollingFailureLogger>()?.Report("PinnedCapture", ex, $"captureSession={CaptureSessionId}, targetBar={CaptureBarSeq}");
+                _failures?.Report("PinnedCapture", ex, $"captureSession={CaptureSessionId}, targetBar={CaptureBarSeq}");
                 _loadError = $"Pinned capture failed ({ex.GetType().Name}).";
             }
             return;
         }
         AdaptiveData.Updated += OnAdaptiveUpdated;
-        _cts = new CancellationTokenSource();
-        _headerTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+        if (Clock.IsReplay)
+        {
+            try { await RefreshHistorySessionsAsync(_stopped); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { _failures?.Report("ReplaySessionList", ex, "session selector"); }
+        }
         await ReloadAsync();
-        _headerLoop = HeaderLoopAsync(_cts.Token);
+        if (!_disposed) _headerLoop = HeaderLoopAsync(_stopped);       // the page can be closed while the first read is still running
     }
 
     protected override Task OnAfterRenderAsync(bool firstRender)
@@ -698,11 +576,17 @@
 
     async Task HeaderLoopAsync(CancellationToken ct)
     {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                if (_headerTimer is null || !await _headerTimer.WaitForNextTickAsync(ct)) return;
+                if (!await timer.WaitForNextTickAsync(ct)) return;
+                if (Clock.IsReplay)
+                {
+                    await RefreshHistorySessionsAsync(ct);
+                    if (_historySessionId is not null) continue;        // a stored earlier session does not change
+                }
                 var displayed = _snapshot;
                 if (displayed is not null && _loadError is null && displayed.Session.TradeDate == TodayIst())
                 {
@@ -732,21 +616,53 @@
             catch (Exception ex)
             {
                 // shown on the page; the next tick tries the full reload again, so one failed read never leaves the page frozen
-                Services.GetService<PollingFailureLogger>()?.Report("AdaptiveHeaderRefresh", ex, "header poll");
+                _failures?.Report("AdaptiveHeaderRefresh", ex, "header poll");
+                if (ct.IsCancellationRequested) return;       // closing: the failure is logged, there is no page left to show it on
                 _loadError = $"Adaptive header refresh failed: {ex.Message}";
                 await InvokeAsync(StateHasChanged);
             }
         }
     }
 
-    static DateOnly TodayIst() => DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(5.5)).DateTime);
+    DateOnly TodayIst() => Clock.TodayIst;
+
+    // Replay mode only: sessions of days before the simulated day, and the one chosen instead of the replayed day.
+    IReadOnlyList<AdaptiveSessionStateRow> _historySessions = [];
+    long? _historySessionId;
+    DateOnly? _historyDay;
+    long _historyReadAt;
+
+    /// <summary>Re-read when the simulated day changes and every few seconds (a replay restart recreates the sessions). A selection that is no longer earlier than the simulated day is dropped.</summary>
+    async Task RefreshHistorySessionsAsync(CancellationToken ct)
+    {
+        var day = TodayIst();
+        if (_historyDay == day && Environment.TickCount64 - _historyReadAt < 5000) return;
+        var sessions = await AdaptiveData.LoadSessionsBeforeAsync(day, ct);
+        var changed = !sessions.Select(x => x.Id).SequenceEqual(_historySessions.Select(x => x.Id));
+        _historySessions = sessions;
+        _historyDay = day;
+        _historyReadAt = Environment.TickCount64;
+        if (_historySessionId is { } chosen && sessions.All(x => x.Id != chosen))
+        {
+            _historySessionId = null;
+            _snapshot = null;
+            await ReloadAsync();
+        }
+        else if (changed) await InvokeAsync(StateHasChanged);
+    }
+
+    async Task OnHistorySessionChosen(ChangeEventArgs e)
+    {
+        _historySessionId = long.TryParse(e.Value?.ToString(), out var id) && _historySessions.Any(x => x.Id == id) ? id : null;
+        await ReloadAsync();
+    }
 
     void OnAdaptiveUpdated() => _ = InvokeAsync(ReloadAsync);
 
     async Task ReloadAsync()
     {
         if (_disposed) return;
-        var ct = _cts?.Token ?? CancellationToken.None;
+        var ct = _stopped;
         try
         {
             // A selector or push arriving during a read must be serviced afterwards. The
@@ -755,14 +671,14 @@
             try
             {
                 if (_disposed) return;
-                _snapshot = await AdaptiveData.LoadSnapshotAsync(_rowCount, ct);
+                _snapshot = await AdaptiveData.LoadSnapshotAsync(_rowCount, ct, _historySessionId);
                 _loadError = null;
                 if (!CaptureMode) await RefreshFixedStrikeAsync(ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex)
             {
-                Services.GetService<PollingFailureLogger>()?.Report("AdaptiveObserverReload", ex, "snapshot reload");
+                _failures?.Report("AdaptiveObserverReload", ex, "snapshot reload");
                 _loadError = $"Adaptive observer read failed: {ex.Message}";
             }
             finally { _reloadGate.Release(); }
@@ -820,8 +736,7 @@
     async Task<MarketSummaryView> WithVixAsync(MarketSummaryView view, DateOnly tradeDate, CancellationToken ct)
     {
         if (view.Instants is null) return view;
-        var vix = Services.GetService<VixSummaryService>();
-        if (vix is null) return view with { VixUnavailableReason = "VIX service not configured" };
+        if (_vix is not { } vix) return view with { VixUnavailableReason = "VIX service not configured" };
         try
         {
             var r = await vix.LoadAsync(tradeDate, view.Instants, ct);
@@ -829,7 +744,7 @@
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Services.GetService<PollingFailureLogger>()?.Report("VixRead", ex, $"tradeDate={tradeDate:yyyy-MM-dd}, endBar={view.EndBarSeq}");
+            _failures?.Report("VixRead", ex, $"tradeDate={tradeDate:yyyy-MM-dd}, endBar={view.EndBarSeq}");
             return view with { VixUnavailableReason = $"VIX read failed ({ex.GetType().Name})" };
         }
     }
@@ -860,7 +775,7 @@
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Services.GetService<PollingFailureLogger>()?.Report("MarketSummaryRead", ex, $"session={_snapshot.Session.Id}, endBar={through}, centre={strike}");
+            _failures?.Report("MarketSummaryRead", ex, $"session={_snapshot.Session.Id}, endBar={through}, centre={strike}");
             _summary = MarketSummaryView.Unavailable(through, $"read failed ({ex.GetType().Name})");     // informational: never fails the other grids
             _summaryKey = null;
         }
@@ -888,7 +803,7 @@
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Services.GetService<PollingFailureLogger>()?.Report("DayAverageRead", ex, $"session={_snapshot.Session.Id}, endBar={through}, strike={strike}");
+            _failures?.Report("DayAverageRead", ex, $"session={_snapshot.Session.Id}, endBar={through}, strike={strike}");
             _day = null;                              // DAY AVG is informational: a failed read hides the row, never the grids
         }
     }
@@ -907,7 +822,7 @@
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Services.GetService<PollingFailureLogger>()?.Report("ResearchHeaderRead", ex, $"session={_snapshot.Session.Id}");
+            _failures?.Report("ResearchHeaderRead", ex, $"session={_snapshot.Session.Id}");
             _research = null;              // the research header is informational: a failed read never takes the grids down
         }
     }
@@ -927,13 +842,14 @@
 
     async Task ReloadFixedAsync()
     {
+        if (_disposed) return;
         try
         {
-            await _reloadGate.WaitAsync(_cts?.Token ?? CancellationToken.None);
-            try { await LoadFixedAsync(_cts?.Token ?? CancellationToken.None); }
+            await _reloadGate.WaitAsync(_stopped);
+            try { await LoadFixedAsync(_stopped); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                Services.GetService<PollingFailureLogger>()?.Report("FixedStrikeReload", ex, $"session={_snapshot?.Session.Id}, strike={_sel.SelectedStrike}, autoFollow={_sel.AutoFollow}");
+                _failures?.Report("FixedStrikeReload", ex, $"session={_snapshot?.Session.Id}, strike={_sel.SelectedStrike}, autoFollow={_sel.AutoFollow}");
                 _loadError = $"Fixed-strike read failed: {ex.Message}";
             }
             finally { _reloadGate.Release(); }
@@ -941,11 +857,6 @@
         catch (OperationCanceledException) { return; }
         if (!_disposed) await InvokeAsync(StateHasChanged);
     }
-
-    IEnumerable<AdaptiveOptionResidualBarRow> SelectedResidualRows =>
-        (_snapshot?.Residuals ?? [])
-            .Where(x => x.Variant == (_residualVariant == "ATM" ? ResidualVariant.Atm : ResidualVariant.AtmPlusMinus2))
-            .OrderByDescending(x => x.BarSeq);
 
     long ObservedVolume => _snapshot is null
         ? 0
@@ -955,21 +866,7 @@
         ? "—"
         : $"{_snapshot.Session.SourceBranch} / {(_snapshot.Session.SourceCommitSha.Length > 8 ? _snapshot.Session.SourceCommitSha[..8] : _snapshot.Session.SourceCommitSha)}";
 
-    string RecoveryText => _snapshot is null ? "not required yet" : ObserverRecoveryText.Describe(_snapshot.Runtime, DateTimeOffset.UtcNow);
-
-    string ResidualComponentText
-    {
-        get
-        {
-            if (_snapshot is null) return "—";
-            var selected = _residualVariant == "ATM"
-                ? _snapshot.ResidualAnchors.Where(x => x.IsCenterStrike)
-                : _snapshot.ResidualAnchors;
-            var calls = selected.Count(x => x.Side == OptionType.Call);
-            var puts = selected.Count(x => x.Side == OptionType.Put);
-            return $"{calls} CE + {puts} PE";
-        }
-    }
+    string RecoveryText => _snapshot is null ? "not required yet" : ObserverRecoveryText.Describe(_snapshot.Runtime, Clock.UtcNow);
 
     double? StrictRatio(AdaptiveOptionBandBarRow? x) => x is null ? null :
         _measurement == "NOTIONAL" ? x.NotionalStrictDeltaRatioTotal : x.ContractStrictDeltaRatioTotal;
@@ -1001,35 +898,6 @@
     AdaptiveOptionsSupplementalRow? OptionsSupplemental(int barSeq) =>
         _snapshot?.OptionsSupplemental is { } map && map.TryGetValue(barSeq, out var row) ? row : null;
 
-    // New residual metrics come from the shared pure projection over persisted rows + frozen anchor baselines (adjacent-bar semantics).
-    Dictionary<int, ResidualDerivedPoint> _derivedResidual = [];
-    string? _derivedKey;
-
-    ResidualDerivedPoint? DerivedResidual(int barSeq)
-    {
-        if (_snapshot is null) return null;
-        var key = $"{_snapshot.Session.Id}|{_residualVariant}|{_snapshot.Runtime.LastCompletedBarSeq}|{_snapshot.Residuals.Count}|{_snapshot.PreviousResiduals?.Count}";
-        if (_derivedKey != key)
-        {
-            var variant = _residualVariant == "ATM" ? ResidualVariant.Atm : ResidualVariant.AtmPlusMinus2;
-            var rows = _snapshot.Residuals.Concat(_snapshot.PreviousResiduals ?? []).Where(x => x.Variant == variant);
-            var anchors = _residualVariant == "ATM" ? _snapshot.ResidualAnchors.Where(x => x.IsCenterStrike) : _snapshot.ResidualAnchors;
-            var bases = new ResidualBases(
-                anchors.Where(x => x.Side == OptionType.Call).Sum(x => x.Price0930),
-                anchors.Where(x => x.Side == OptionType.Put).Sum(x => x.Price0930));
-            _derivedResidual = AdaptiveResidualProjection.Derive(rows.Select(x => new ResidualReadingPoint(
-                x.BarSeq, x.IsAvailable, x.CEResidual, x.PEResidual, x.CEResidualPct, x.PEResidualPct, x.DirectionalResidualPct)), bases)
-                .ToDictionary(x => x.BarSeq);
-            _derivedKey = key;
-        }
-
-        return _derivedResidual.TryGetValue(barSeq, out var point) ? point : null;
-    }
-
-    static string FmtPctPoints(double? x) => x.HasValue ? FmtSigned(x, 2) + "%" : "—";
-
-    static string PctAvg(double? x) => x is { } v ? RatioFormat.Plain(v, 2) + "%" : "—";
-
     static double? Relative(double? a, double? b) => a.HasValue && b.HasValue ? a.Value - b.Value : null;
     static string BoolMark(bool x) => x ? "YES" : "—";
     static string DirectionText(int direction) => direction > 0 ? "UP" : direction < 0 ? "DOWN" : "NEUTRAL";
@@ -1042,10 +910,6 @@
         var decimalPart = decimals > 0 ? "." + new string('0', decimals) : string.Empty;
         return x.Value.ToString($"+0{decimalPart};-0{decimalPart};0{decimalPart}");
     }
-    static string Sc(double? v) => RatioFormat.SignedClass(v);
-    static string Sc(long? v) => RatioFormat.SignedClass(v);
-    static string Sc(long v) => RatioFormat.SignedClass(v);
-    static string Sc(RatioPart v) => RatioFormat.SignedClass(v);
     static string FmtSigned(long? x) => x.HasValue ? x.Value.ToString("+0;-0;0") : "—";
     static string FmtSigned(long x) => x.ToString("+0;-0;0");
     static string FmtPct01(double? x) => x.HasValue ? $"{x.Value * 100:0.0}%" : "—";
@@ -1053,28 +917,26 @@
     static string FmtIst(DateTimeOffset? x) => x.HasValue ? x.Value.ToOffset(TimeSpan.FromHours(5.5)).ToString("HH:mm:ss") : "—";
     static string FmtIst(DateTimeOffset x) => x.ToOffset(TimeSpan.FromHours(5.5)).ToString("HH:mm:ss");
     static string FmtUtc(DateTimeOffset x) => x.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss");
-    static string FmtAge(DateTimeOffset? x)
+    string FmtAge(DateTimeOffset? x)
     {
         if (!x.HasValue) return "—";
-        var seconds = Math.Max(0d, (DateTimeOffset.UtcNow - x.Value).TotalSeconds);
+        var seconds = Math.Max(0d, (Clock.UtcNow - x.Value).TotalSeconds);
         return seconds < 60 ? $"{seconds:0.0}s ago" : $"{seconds / 60:0.0}m ago";
     }
 
+    /// <summary>Order matters: stop accepting work, cancel, wait for the loop and any read in flight, and only then release what they use.</summary>
     public async ValueTask DisposeAsync()
     {
+        if (_disposed) return;
         _disposed = true;
         AdaptiveData.Updated -= OnAdaptiveUpdated;
-        if (_cts is not null)
-        {
-            await _cts.CancelAsync();
-            _cts.Dispose();
-        }
-        _headerTimer?.Dispose();
+        await _lifetime.CancelAsync();
         if (_headerLoop is not null)
         {
             try { await _headerLoop; } catch (OperationCanceledException) { }
         }
-        await _reloadGate.WaitAsync(); // Drain an active read before disposing its semaphore.
-        _reloadGate.Dispose();
+        await _reloadGate.WaitAsync();       // drain a read still in flight
+        _reloadGate.Release();
+        _lifetime.Dispose();
     }
 }

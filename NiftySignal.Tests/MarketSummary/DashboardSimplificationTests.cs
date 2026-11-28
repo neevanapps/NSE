@@ -41,7 +41,9 @@ public class DashboardSimplificationTests
                 var strong = mode == 0 || (c.IsCall == (mode > 0));      // the "strong" side; with mode 0 both sides carry the strong values
                 var k = strong ? 1 : -1;
                 all.Add(new ContractBar(seq, c.Token!, c.IsCall, 100, strong ? 110 : 95, strong ? 500 : 100, 50 * k, 100, 100, 0, 30 * k, 1000, strong ? 1010 : 990,
-                    20, strong ? 21 : 19.5, 0.42, strong ? 0.45 : 0.43, 5, strong ? 5.5 : 5.2,
+                    // IV / Delta / Vega run on from bar to bar (end of bar k = start of bar k+1), as the producer stores them
+                    Chain(20, seq - 1, strong ? 0.05 : -0.02), Chain(20, seq, strong ? 0.05 : -0.02), Chain(0.42, seq - 1, strong ? 0.0003 : 0.0001), Chain(0.42, seq, strong ? 0.0003 : 0.0001),
+                    Chain(5, seq - 1, strong ? 0.004 : 0.001), Chain(5, seq, strong ? 0.004 : 0.001),
                     micro ? 0.4 * k : null, micro ? 0.2 * k : null, micro ? 40 : null, 20 * k, 100));
             }
 
@@ -49,6 +51,8 @@ public class DashboardSimplificationTests
         var fut = Enumerable.Range(1, bars).ToDictionary(i => i, i => new FuturesBar(i, 30, 26_000, 26_001, 13_650, 100, 100, 100, 10, 5, 1000, 1010, 0.1, 0.1, 20, 20, 5, 50));
         return new MarketSummaryView(bars, basket, FuturesSummaryCalculator.Compute(fut, bars), OptionSummaryCalculator.ComputeAll(basket, new ContractHistory(all, durations), bars), null);
     }
+
+    static double Chain(double sessionStart, int bar, double perBar) => sessionStart + bar * perBar;
 
     static string Table(string html, string grid) => Regex.Match(html, "<table[^>]*data-grid=\"" + Regex.Escape(grid) + "\".*?</table>", RegexOptions.Singleline).Value;
 
@@ -64,7 +68,7 @@ public class DashboardSimplificationTests
     }
 
     static readonly string[] TotalHeaders =
-        ["Window", "Coverage", "Price Dir", "Roll Dir", "Strict Dir", "Enriched Dir", "OI Dir", "MicroDev Dir", "OFI Dir", "IV Dir (Inv)", "Delta Dir", "Vega Dir (Inv)", "Activity Dir", "Depth L5 Dir", "OFI5 Dir", "MicroDev5 Dir"];
+        ["Window", "Coverage", "Price Dir", "Roll Dir", "Strict Dir", "Enriched Dir", "OI Dir", "MicroDev Dir", "OFI Dir", "IV Chg% Dir", "Delta Chg% Dir", "Vega Chg% Dir", "Activity Dir", "Depth L5 Dir", "OFI5 Dir", "MicroDev5 Dir"];
 
     // ---- 1 / 2 / 4: retained sections, order, the exact TOTAL columns and rows ----
 
@@ -107,11 +111,12 @@ public class DashboardSimplificationTests
                 Assert.StartsWith(r.Coverage.Status == CoverageStatus.Full ? "10/10 – FULL" : "9/10 – PARTIAL (levels 10/10)", cells[1].Text);
             Assert.Equal(RatioFormat.Cell(new RatioPart(d.Price.Raw, d.Price.Num, d.Price.Den), 2), cells[2].Text);
             Assert.Equal(RatioFormat.Cell(new RatioPart(d.Oi.Raw, d.Oi.Num, d.Oi.Den), 0), cells[6].Text);                                  // OI keeps the PE − CE convention of the contract
-            // IV / Vega Dir are displayed INVERTED, Delta Dir is RAW (numerator and raw negated together, denominator untouched, zero stays zero); Delta and Vega are scaled ×100 exactly once
-            static double? Neg(double? x) => x is { } v && double.IsFinite(v) ? (v == 0d ? 0d : -v) : x;
-            Assert.Equal(RatioFormat.Cell(new RatioPart(Neg(d.Iv.Raw), Neg(d.Iv.Num), d.Iv.Den), 2), cells[9].Text);
-            Assert.Equal(RatioFormat.Cell(new RatioPart(DisplayScale.Times100(d.Delta.Raw), d.Delta.Num, d.Delta.Den), 2), cells[10].Text);   // ×100 once
-            Assert.Equal(RatioFormat.Cell(new RatioPart(DisplayScale.Times100(Neg(d.Vega.Raw)), Neg(d.Vega.Num), d.Vega.Den), 2), cells[11].Text);
+            // IV / Delta / Vega: signed percentage points of the calculator's value, never inverted and never rescaled
+            foreach (var (cell, metric) in new[] { (cells[9], d.Iv), (cells[10], d.Delta), (cells[11], d.Vega) })
+            {
+                if (metric.Raw is { } v) Assert.StartsWith(v.ToString("+0.00;-0.00;0.00", System.Globalization.CultureInfo.InvariantCulture) + " pp", cell.Text);
+                else Assert.StartsWith("—", cell.Text);
+            }
         }
 
         Assert.Contains("9/10 – PARTIAL", Cells(html, "summary-total", "5 Bars")[1].Text);
@@ -177,16 +182,6 @@ public class DashboardSimplificationTests
         Assert.Equal("—", cell.Text); Assert.Equal("none", cell.Sign); Assert.Equal("", cell.Class);
     }
 
-    [Fact]
-    public async Task TotalSummary_DeltaAndVegaAreScaledOnce_NotTwice()
-    {
-        var html = await RenderAsync(View(30, 1));
-        // CE delta change +0.03, PE +0.01 -> raw Direction 0.02 -> displayed raw +2.00 (not inverted, and not 200.00 / 0.02); vega CE +0.5 - PE +0.2 = 0.3 -> displayed -30.00
-        var c = Cells(html, "summary-total", "5 Bars");
-        Assert.StartsWith("2.00 (", c[10].Text);
-        Assert.StartsWith("-30.00 (", c[11].Text);
-    }
-
     // ---- 7: the raw metrics are untouched by rendering ----
 
     [Fact]
@@ -213,25 +208,6 @@ public class DashboardSimplificationTests
     }
 
     [Fact]
-    public void DirectionDisplay_IsAPureSignFlip_ZeroAndMissingStayNeutral_DenominatorUntouched()
-    {
-        var p = new SummaryMetric(0.02, 8d, 40d);
-        var inv = DirectionDisplay.Invert(p);
-        Assert.Equal(-0.02, inv.Raw); Assert.Equal(-8d, inv.Num); Assert.Equal(40d, inv.Den);        // numerator and raw flip together; the denominator is untouched
-        Assert.Equal(p, DirectionDisplay.Invert(inv));                                              // applying it twice is the identity, so a double inversion would be visible in the tests above
-        Assert.Equal(SummaryMetric.None, DirectionDisplay.Invert(SummaryMetric.None));
-        var zero = DirectionDisplay.Invert(new SummaryMetric(0d, 0d, 40d));
-        Assert.False(double.IsNegative(zero.Raw!.Value)); Assert.False(double.IsNegative(zero.Num!.Value));   // never "-0.00"
-
-        var side = new SideDirection(new(0.3, 12, 40), new(-0.1, -4, 40), new(0.4, 8, 40));
-        var shown = DirectionDisplay.InvertDirectionOnly(side);
-        Assert.Equal(side.Ce, shown.Ce); Assert.Equal(side.Pe, shown.Pe);                           // the CE and PE source values are NEVER inverted
-        Assert.Equal(-0.4, shown.Direction.Raw); Assert.Equal(-8d, shown.Direction.Num); Assert.Equal(40d, shown.Direction.Den);
-        Assert.Equal(["IV Dir (Inv)", "Delta Dir", "Vega Dir (Inv)"], [DirectionDisplay.IvLabel, DirectionDisplay.DeltaLabel, DirectionDisplay.VegaLabel]);
-        Assert.Contains("IV / Vega", DirectionDisplay.Legend); Assert.DoesNotContain("IV / Delta", DirectionDisplay.Legend);
-    }
-
-    [Fact]
     public void DirectionDisplay_LivesOnlyInTheDashboard_NeverInHostTradingOrV2Code()
     {
         var root = TradingModelTests.RepoRoot();
@@ -249,9 +225,9 @@ public class DashboardSimplificationTests
     public async Task TotalSummary_AllElevenDirectionColumns_AreTintedBySign(int mode)
     {
         var html = await RenderAsync(View(120, mode));
-        // CE-strong (mode 1): Price, Roll, Strict, Enriched, OFI, Activity are CE − PE > 0; OI = PE − CE < 0; IV and Vega are displayed inverted (< 0); MicroDev Dir is RAW (> 0), coloured from the DISPLAYED sign; Delta is raw (> 0)
-        var positive = mode > 0 ? new[] { 2, 3, 4, 5, 7, 8, 10, 12 } : new[] { 6, 9, 11 };
-        var negative = mode > 0 ? new[] { 6, 9, 11 } : new[] { 2, 3, 4, 5, 7, 8, 10, 12 };
+        // CE-strong (mode 1): Price, Roll, Strict, Enriched, OFI, Activity are CE − PE > 0; OI = PE − CE < 0; MicroDev Dir is RAW (> 0), coloured from the DISPLAYED sign; IV, Delta and Vega % change are CE − PE > 0, not inverted
+        var positive = mode > 0 ? new[] { 2, 3, 4, 5, 7, 8, 9, 10, 11, 12 } : new[] { 6 };
+        var negative = mode > 0 ? new[] { 6 } : new[] { 2, 3, 4, 5, 7, 8, 9, 10, 11, 12 };
         foreach (var w in new[] { "5 Bars", "10 Bars", "50 Bars", "100 Bars", "Day" })
         {
             var cells = Cells(html, "summary-total", w);
@@ -354,17 +330,17 @@ public class DashboardSimplificationTests
     // ---- 15: the screenshot renderer's grid contract ----
 
     [Fact]
-    public void Renderer_RequiresTheFiveNamedGridsInOrder_AndRefusesTheRemovedOnes()
+    public void Renderer_RequiresTheFourNamedGridsInOrder_AndRefusesTheRemovedOnes()
     {
-        string[] ok = ["summary-futures", "summary-total-itm", "summary-total", "summary-total-otm", "residual-compact"];
+        string[] ok = ["summary-futures", "summary-total-itm", "summary-total", "summary-total-otm"];
         Assert.True(AdaptiveScreenshotRenderer.IsExpectedGridSequence(ok));
         Assert.True(AdaptiveScreenshotRenderer.IsExpectedGridSequence([.. ok, "unrelated-extra-grid"]));        // an unrelated table never breaks a capture
-        Assert.False(AdaptiveScreenshotRenderer.IsExpectedGridSequence(ok.Take(4).ToArray()));                  // a missing grid
-        Assert.False(AdaptiveScreenshotRenderer.IsExpectedGridSequence([.. ok, "residual-compact"]));           // a duplicated section
+        Assert.False(AdaptiveScreenshotRenderer.IsExpectedGridSequence(ok.Take(3).ToArray()));                  // a missing grid
+        Assert.False(AdaptiveScreenshotRenderer.IsExpectedGridSequence([.. ok, "summary-total-otm"]));           // a duplicated section
         Assert.False(AdaptiveScreenshotRenderer.IsExpectedGridSequence([ok[1], ok[0], .. ok.Skip(2)]));         // wrong order
         foreach (var gone in AdaptiveScreenshotRenderer.ForbiddenGrids)
             Assert.False(AdaptiveScreenshotRenderer.IsExpectedGridSequence([gone, .. ok]));
-        Assert.Equal(5, AdaptiveScreenshotRenderer.RequiredGrids.Count);
+        Assert.Equal(4, AdaptiveScreenshotRenderer.RequiredGrids.Count);
         var src = File.ReadAllText(Path.Combine(TradingModelTests.RepoRoot(), "NiftySignal.Dashboard", "Services", "AdaptiveScreenshotRenderer.cs"));
         Assert.Contains("Removed capture grid", src);
         Assert.Contains("not in the expected order", src);

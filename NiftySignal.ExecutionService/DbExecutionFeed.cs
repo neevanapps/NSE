@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using NiftySignal.AdaptiveObserver;
 using NiftySignal.AdaptiveObserverData;
 using NiftySignal.Domain.Enums;
@@ -16,9 +17,10 @@ namespace NiftySignal.ExecutionService;
 /// The database feed. Bounded reads only: the raw tick table is tailed by its identity (one writer, the Host ingestion worker), published bars are read in sequence, and a frame is assembled by the existing
 /// frame builder from the Observer's persisted, verified rows.
 /// </summary>
-public sealed class DbExecutionFeed(Func<AdaptiveObserverDbContext> observerDb, Func<NiftySignalDbContext> sourceDb, ExecutionServiceOptions options) : IExecutionFeed
+public sealed class DbExecutionFeed(Func<AdaptiveObserverDbContext> observerDb, Func<NiftySignalDbContext> sourceDb, ExecutionServiceOptions options, Microsoft.Extensions.Logging.ILogger? log = null) : IExecutionFeed
 {
-    readonly InputSourceFrameFactory _frames = new(new DbFrameInputSource(observerDb, sourceDb));
+    readonly FailureEpisode _sessionReads = new(log, TimeProvider.System, "Observer session read", "The Observer state is treated as unreadable: entries are blocked until it is read again.");
+    readonly InputSourceFrameFactory _frames = new(new DbFrameInputSource(observerDb, sourceDb, log));
     MarketStateFrameBuilder _builder = new();
     long _builderSession = -1;
     int _builtThrough = -1;
@@ -42,10 +44,13 @@ public sealed class DbExecutionFeed(Func<AdaptiveObserverDbContext> observerDb, 
             // without the future's token its backlog cannot be seen, so the processed position is not usable
             _lastObserver = new ObserverState(true, runtime?.RuntimeStatus, runtime?.LastHeartbeatUtc, false,
                 _futureToken is null ? null : runtime?.LastProcessedSourceAvailableAtUtc, runtime?.LastCompletedBarSeq);
-            return new SessionRead(SessionOf(row), _lastObserver);
+            var session = SessionOf(row);
+            _sessionReads.Succeeded();
+            return new SessionRead(session, _lastObserver);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            _sessionReads.Failed(ex, $"trade date {tradeDate:yyyy-MM-dd}");
             return new SessionRead(null, _lastObserver with { ReadFailed = true });
         }
     }
@@ -145,6 +150,7 @@ public sealed class DbExecutionFeed(Func<AdaptiveObserverDbContext> observerDb, 
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _builtThrough = -1;
+            log?.LogWarning(ex, "Frame assembly failed for session {SessionId} bar {BarSeq}; it is retried.", session.SessionId, published.BarSeq);
             return (null, $"{ex.GetType().Name}: {ex.Message}");
         }
     }

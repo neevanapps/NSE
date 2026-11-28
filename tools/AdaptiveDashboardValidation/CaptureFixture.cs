@@ -99,8 +99,8 @@ static class CaptureFixture
         ];
     }
 
-    static readonly string[] Subtitle = ["Pinned completed boundary · Futures Summary, TOTAL summaries (ITM-shifted, ATM, OTM-shifted) and CE / PE theoretical residual · live incomplete bar excluded"];
-    static readonly string[] CaptureGrids = ["summary-futures", "summary-total-itm", "summary-total", "summary-total-otm", "residual-compact"];
+    static readonly string[] Subtitle = ["Pinned completed boundary · Futures Summary, TOTAL summaries (ITM-shifted, ATM, OTM-shifted) · live incomplete bar excluded"];
+    static readonly string[] CaptureGrids = ["summary-futures", "summary-total-itm", "summary-total", "summary-total-otm"];
 
     /// <summary>Hand-worked anchors, so a mistake in the closed forms cannot pass unnoticed: bar 43, 5 Bars, ATM basket.</summary>
     static void CheckAnchors()
@@ -110,7 +110,7 @@ static class CaptureFixture
             throw new Exception("Fixture expected values differ from the hand-worked anchors: " + string.Join(" | ", cells));
     }
 
-    /// <summary>The capture page of one job: identity, subtitle, exactly the five grids, and every summary value for its completed bar.</summary>
+    /// <summary>The capture page of one job: identity, subtitle, exactly the four grids, and every summary value for its completed bar.</summary>
     public static async Task CheckCapturePageAsync(IPage page, string url, long jobId, int bar)
     {
         CheckAnchors();
@@ -124,11 +124,10 @@ static class CaptureFixture
         await Expect(page.GetByTestId("summary-close-atm")).Not.ToContainTextAsync("next bar");
         await Expect(page.GetByTestId("market-summary-problems")).ToHaveCountAsync(0);
         var grids = await page.EvaluateAsync<string[]>("() => Array.from(document.querySelectorAll('table')).map(t => t.getAttribute('data-grid') || '(unnamed)')");
-        if (!grids.SequenceEqual(CaptureGrids)) throw new Exception($"Capture of bar {bar} has other tables than the five grids: {string.Join(", ", grids)}");
+        if (!grids.SequenceEqual(CaptureGrids)) throw new Exception($"Capture of bar {bar} has other tables than the four grids: {string.Join(", ", grids)}");
         var text = await page.Locator(".adaptive-capture").InnerTextAsync();
         foreach (var removed in new[] { "CORE DIRECTION", "OPTION CONTEXT", "FIXED STRIKE HISTORY", "Every row below" })
             if (text.Contains(removed, StringComparison.OrdinalIgnoreCase)) throw new Exception($"Capture of bar {bar} still says '{removed}'.");
-        await Expect(page.Locator("table[data-grid='residual-compact'] tbody tr").First.Locator("td").First).ToHaveTextAsync(bar.ToString());
 
         // Futures: volume and strict delta of the Day row identify the boundary (bars 1..bar only).
         var day = page.Locator("table[data-grid='summary-futures'] tbody tr").Last.Locator("td");

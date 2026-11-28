@@ -53,7 +53,7 @@ public sealed class CompiledStrategy
     /// <summary>The entry time window check (IST, evaluated against the verified bar's end instant by the caller).</summary>
     public bool IsEntryTimeAllowed(TimeOnly barEndIst) => barEndIst >= Config.Filters.EntryFrom && barEndIst < Config.Filters.EntryBefore;
 
-    static ConditionNode Build(ConditionSpec spec) => spec switch
+    internal static ConditionNode Build(ConditionSpec spec) => spec switch
     {
         GroupSpec g => new GroupNode(g.IsAnd, g.Items.Select(Build).ToArray()),
         AtLeastSpec a => new AtLeastNode(a.Min, a.Items.Select(Build).ToArray()),

@@ -17,9 +17,9 @@
 //   ADAPTIVE_PERF_CHECKPOINTS  "1" saves and restores Observer checkpoints (default "0": every recovery is a full replay)
 //   ADAPTIVE_PERF_STAGES       comma list of: inputs,live,recovery,dashboard,plans,stress,digest (default all)
 //                              "certify" instead runs only the checkpoint recovery certification with futures and options Top-5 (CheckpointCertification.cs):
-//                              ADAPTIVE_PERF_CERTIFY_DAY (required), ADAPTIVE_PERF_CERTIFY_RESTART_IST (14:30:00), ADAPTIVE_PERF_CERTIFY_END_IST (15:35:30),
-//                              ADAPTIVE_PERF_CERTIFY_DOWNTIME_SECONDS (60), ADAPTIVE_PERF_CERTIFY_POLL_MS (1000), ADAPTIVE_PERF_CERTIFY_LIMIT_SECONDS (300),
-//                              ADAPTIVE_PERF_CHECKPOINT_INTERVAL_SECONDS (60), ADAPTIVE_PERF_CERTIFY_COMPARE_FULL_REPLAY (1).
+//                              ADAPTIVE_PERF_CERTIFY_DAY (required), ADAPTIVE_PERF_CERTIFY_RESTART_IST (14:30:00), ADAPTIVE_PERF_CERTIFY_DOWNTIME_SECONDS (60),
+//                              ADAPTIVE_PERF_CERTIFY_POLL_MS (1000), ADAPTIVE_PERF_CERTIFY_LIMIT_SECONDS (300), ADAPTIVE_PERF_CHECKPOINT_INTERVAL_SECONDS (60).
+//                              The bar clock (fixed 13,650) and the session end (15:35:00 IST) are the production ones and cannot be configured.
 //                              The other stages stage Level-1 depth only and do not certify Top-5 recovery.
 using System.Diagnostics;
 using System.Reflection;
@@ -67,6 +67,11 @@ if (string.Equals(sourceBuilder.Host, adminBuilder.Host, StringComparison.Ordina
     Console.Error.WriteLine("Refusing to run: ADAPTIVE_PERF_ADMIN must be a different PostgreSQL host:port than the read-only source.");
     return 2;
 }
+
+#if !BASELINE
+// Reduced-scope market replay (MarketReplay.cs): its own flow, scratch databases only.
+if (stages.Contains("replay-prepare") || stages.Contains("replay") || stages.Contains("replay-analyze") || stages.Contains("replay-diagnose") || stages.Contains("replay-preserve")) return await MarketReplay.RunAsync(stages.Contains("replay-prepare"), stages.Contains("replay-analyze"), stages.Contains("replay-diagnose"), stages.Contains("replay-preserve"), sourceBuilder, adminBuilder, outDir);
+#endif
 
 // The checkpoint-plus-Top-5 recovery certification is its own flow (CheckpointCertification.cs) and runs alone.
 if (stages.Contains("certify")) return await CheckpointCertification.RunAsync(sourceBuilder, adminBuilder, outDir, label);

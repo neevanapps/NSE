@@ -6,6 +6,7 @@
 @using NiftySignal.Dashboard.Services
 @inject IDbContextFactory<NiftySignalDbContext> DbFactory
 @inject LiveDataService Live
+@inject IServiceProvider Services
 
 <div class="status-bar">
     <div class="brand">
@@ -64,7 +65,11 @@
     bool _saving;
     Timer? _clockTimer;
     int _secondsSinceTick;
-    DateTimeOffset _nowIst = DateTimeOffset.UtcNow.ToIst();
+    DateTimeOffset _nowIst;
+    DashboardClock Clock = DashboardClock.Live;       // resolved once: the one-second timer never asks the DI scope
+    bool _disposed;
+
+    protected override void OnInitialized() => Clock = DashboardClock.From(Services);
 
     string ConnectionBadgeClass => Live.Connection switch
     {
@@ -75,18 +80,20 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _nowIst = Clock.UtcNow.ToIst();
         await using var db = await DbFactory.CreateDbContextAsync();
         var state = await db.KillSwitchStates.FindAsync(KillSwitchState.SingletonId);
         _entriesEnabled = state?.EntriesEnabled ?? true;
 
+        if (_disposed) return;                  // closed during the first read: start no timer and subscribe to nothing
         Live.Updated += OnDemoUpdated;
         _clockTimer = new Timer(_ => InvokeAsync(RecomputeClock), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
     }
 
     void RecomputeClock()
     {
-        _secondsSinceTick = (int)(DateTimeOffset.Now - Live.LastTickAt).TotalSeconds;
-        _nowIst = DateTimeOffset.UtcNow.ToIst();
+        _secondsSinceTick = (int)(Clock.UtcNow - Live.LastTickAt).TotalSeconds;
+        _nowIst = Clock.UtcNow.ToIst();
         StateHasChanged();
     }
 
@@ -113,6 +120,7 @@
 
     public void Dispose()
     {
+        _disposed = true;
         Live.Updated -= OnDemoUpdated;
         _clockTimer?.Dispose();
     }
