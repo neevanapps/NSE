@@ -6,6 +6,7 @@ using NiftySignal.Domain.Abstractions;
 using NiftySignal.Domain.Configuration;
 using NiftySignal.Domain.Entities;
 using NiftySignal.Ingestion.FlatTrade;
+using NiftySignal.Ingestion.FlatTrade.Connectivity;
 using NiftySignal.Notifications;
 using NiftySignal.Persistence;
 using NiftySignal.Rules;
@@ -30,7 +31,8 @@ public sealed class MarketDataIngestionWorker(
     IValidatedOptions<ScoreWeights> scoreWeightsOptions,
     IOptionsMonitor<PricingOptions> pricingOptions,
     IOptions<MarketDataCollectionOptions> collectionOptions,
-    ILogger<MarketDataIngestionWorker> logger) : BackgroundService
+    ILogger<MarketDataIngestionWorker> logger,
+    FlatTradeConnectivity? connectivity = null) : BackgroundService
 {
     static readonly TimeSpan IstOffset = TimeSpan.FromHours(5.5);
     const int FlushBatchSize = 200;
@@ -174,15 +176,13 @@ public sealed class MarketDataIngestionWorker(
         var session = await LoadSessionAsync(stoppingToken);
         if (session?.Token is null || session.ClientId is null || !session.IsValidAt(DateTimeOffset.UtcNow))
         {
-            var loginUrl = flatTradeOptions.Value.AuthorizeUrl;
-            logger.LogCritical(
-                "No valid FlatTrade session token -- ingestion cannot start. Log in and save a token via the Dashboard: {LoginUrl}",
-                loginUrl);
+            // The authorize URL carries the app key, so it is neither logged nor sent: the Dashboard's login panel has the link.
+            logger.LogCritical("No valid FlatTrade session token -- ingestion cannot start. Log in and save a token via the Dashboard.");
             // Do not silently retry (plan 4.3) -- a stale token means no data, and that
             // needs to be known immediately, not masked by a retry loop.
             await telegram.SendAsync(
                 NotificationCategory.TokenExpiry,
-                $"NiftySignal: no valid FlatTrade session. Log in and save a token via the Dashboard: {loginUrl}",
+                "NiftySignal: no valid FlatTrade session. Log in and save a token via the Dashboard.",
                 stoppingToken);
             return false;
         }
@@ -195,7 +195,7 @@ public sealed class MarketDataIngestionWorker(
         _marketOpenCadenceStartLogged = false;
 
         var asOfDate = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(IstOffset).Date);
-        var instruments = await ResolveInstrumentsAsync(session.Token, asOfDate, stoppingToken);
+        var instruments = await ResolveInstrumentsWithRetryAsync(session.Token, asOfDate, stoppingToken);
         var subscriptions = instruments.Select(i => (i.Exchange, i.Token)).ToList();
 
         // Monitoring-only snapshot (see _tokenToUnderlying's own doc comment) -- built from the
@@ -226,7 +226,7 @@ public sealed class MarketDataIngestionWorker(
         var gapRecorder = tickScope.ServiceProvider.GetRequiredService<IDataGapRecorder>();
         var tickSourceLogger = tickScope.ServiceProvider.GetRequiredService<ILogger<FlatTradeTickSource>>();
         var tickSource = new FlatTradeTickSource(
-            flatTradeOptions.Value, session.ClientId, session.Token, subscriptions, gapRecorder, tickSourceLogger);
+            flatTradeOptions.Value, session.ClientId, session.Token, subscriptions, gapRecorder, tickSourceLogger, connectivity);
 
         // The only consumer of ConnectionUnstable -- turns a FATAL log line no one was
         // watching (live-caught 2026-09-07: the feed dropped six times in one morning with
@@ -256,6 +256,50 @@ public sealed class MarketDataIngestionWorker(
         await monitoringLoop;
         await closeWatchdog;
         return true;
+    }
+
+    /// <summary>
+    /// A transient REST, proxy, proxy-verification or broker failure during the morning resolution is retried with
+    /// backoff, then once a minute until the market hard close, logged and alerted: the Host must not stop (a clean stop
+    /// does not trigger service recovery) while the outage may still clear. A failure that is not transient, or one still
+    /// present at the close, is thrown as before.
+    /// </summary>
+    async Task<IReadOnlyList<Instrument>> ResolveInstrumentsWithRetryAsync(string sessionToken, DateOnly asOfDate, CancellationToken ct)
+    {
+        var failed = 0;
+        try
+        {
+            var instruments = await FlatTradeStartupRetry.ExecuteAsync(
+                token => ResolveInstrumentsAsync(sessionToken, asOfDate, token),
+                FlatTradeStartupRetry.DefaultDelays,
+                async (ex, attempt, delay) =>
+                {
+                    failed = attempt;
+                    logger.LogWarning(ex, "Instrument resolution attempt {Attempt} failed -- retrying in {Delay}", attempt, delay);
+                    if (attempt == 1)
+                    {
+                        await telegram.SendAsync(NotificationCategory.ConnectionFailure,
+                            $"NiftySignal: instrument resolution failed ({ex.GetType().Name}); retrying.", ct);
+                    }
+                    else if (attempt == FlatTradeStartupRetry.DefaultDelays.Count + 1)
+                    {
+                        await telegram.SendAsync(NotificationCategory.LivePipelineError,
+                            $"NiftySignal: instrument resolution still failing after {attempt} attempts ({ex.GetType().Name}); ingestion has not started, retrying until the close.", ct);
+                    }
+                },
+                ct,
+                keepTrying: () => TimeOnly.FromDateTime(DateTimeOffset.UtcNow.ToIst().DateTime) < MarketHardClose);
+
+            if (failed > 0) logger.LogInformation("Instrument resolution recovered after {Failed} failed attempt(s)", failed);
+            return instruments;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogCritical(ex, "Instrument resolution failed after {Attempts} attempt(s) -- ingestion cannot start", failed + 1);
+            await telegram.SendAsync(NotificationCategory.LivePipelineError,
+                $"NiftySignal: instrument resolution failed after {failed + 1} attempt(s) ({ex.GetType().Name}); ingestion has not started.", ct);
+            throw;
+        }
     }
 
     /// <summary>Waits (checking once a minute) until the current IST time is within [MarketPreOpen, MarketHardClose) on a weekday -- keeps the worker from attempting a live feed connection at all outside that window.</summary>

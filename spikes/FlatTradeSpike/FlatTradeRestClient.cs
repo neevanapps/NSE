@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NiftySignal.Ingestion.FlatTrade;
 
 namespace FlatTradeSpike;
 
@@ -34,14 +35,14 @@ public sealed class FlatTradeRestClient(HttpClient http, string apiKey, string a
 
         using var response = await http.PostAsync(TokenExchangeUrl, content, ct);
         var body = await response.Content.ReadAsStringAsync(ct);
-        Console.WriteLine($"[auth] {(int)response.StatusCode} {body}");
+        Console.WriteLine($"[auth] HTTP {(int)response.StatusCode}"); // the body carries the session token
 
         var parsed = JsonSerializer.Deserialize<TokenExchangeResponse>(body, JsonOpts)
             ?? throw new InvalidOperationException("Empty response from token exchange.");
 
         if (!string.Equals(parsed.Stat, "Ok", StringComparison.OrdinalIgnoreCase) || parsed.Token is null)
         {
-            throw new InvalidOperationException($"Token exchange failed: {parsed.Emsg ?? body}");
+            throw new InvalidOperationException($"Token exchange failed: {FlatTradeRedaction.Sanitize(parsed.Emsg)}");
         }
 
         return parsed.Token;
@@ -65,7 +66,7 @@ public sealed class FlatTradeRestClient(HttpClient http, string apiKey, string a
         var parsed = JsonSerializer.Deserialize<SearchScripResponse>(body, JsonOpts);
         if (parsed?.Values is null)
         {
-            Console.WriteLine($"[search] no matches, raw response: {body}");
+            Console.WriteLine($"[search] no matches (HTTP {(int)response.StatusCode})");
             return [];
         }
 

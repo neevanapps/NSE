@@ -151,5 +151,23 @@ public sealed class DashboardPushClient : IAsyncDisposable
         }
     }
 
+    /// <summary>Host's FlatTrade connectivity state, for the Dashboard's compact panel. Best-effort, like the others.</summary>
+    public async Task PushFlatTradeConnectivityAsync(NiftySignal.Domain.FlatTradeConnectivitySnapshot snapshot, CancellationToken ct)
+    {
+        if (_connection.State != HubConnectionState.Connected)
+        {
+            return;
+        }
+
+        try
+        {
+            await _connection.SendAsync("PushFlatTradeConnectivity", snapshot, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Dashboard connectivity push failed -- the next interval will retry");
+        }
+    }
+
     public async ValueTask DisposeAsync() => await _connection.DisposeAsync();
 }

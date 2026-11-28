@@ -7,6 +7,7 @@ using NiftySignal.Domain.Abstractions;
 using NiftySignal.Domain.Configuration;
 using NiftySignal.Host;
 using NiftySignal.Ingestion.FlatTrade;
+using NiftySignal.Ingestion.FlatTrade.Connectivity;
 using NiftySignal.Notifications;
 using NiftySignal.Persistence;
 using NiftySignal.Rules;
@@ -80,7 +81,9 @@ try
         new RateLimitedTelegramNotifier(sp.GetRequiredService<TelegramNotifier>(), sp.GetRequiredService<TimeProvider>()));
 
     builder.Services.Configure<FlatTradeOptions>(builder.Configuration.GetSection(FlatTradeOptions.SectionName));
-    builder.Services.AddHttpClient<FlatTradeAuthClient>();
+    // Authenticated broker traffic goes through the shared transport (FlatTrade:Proxy). The scrip-master downloads below stay direct.
+    builder.Services.AddFlatTradeBrokerClient();
+    builder.Services.AddSingleton<IFlatTradeConnectivitySink, FlatTradeConnectivityHostSink>();
     builder.Services.AddHttpClient<FlatTradeInstrumentMasterProvider>();
     builder.Services.AddScoped<IInstrumentMasterProvider>(sp => sp.GetRequiredService<FlatTradeInstrumentMasterProvider>());
     builder.Services.AddScoped<IDataGapRecorder, EfDataGapRecorder>();

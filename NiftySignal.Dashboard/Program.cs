@@ -11,6 +11,7 @@ using NiftySignal.Dashboard.Hubs;
 using NiftySignal.Dashboard.Services;
 using NiftySignal.Domain.Configuration;
 using NiftySignal.Ingestion.FlatTrade;
+using NiftySignal.Ingestion.FlatTrade.Connectivity;
 using NiftySignal.Persistence;
 using NiftySignal.VolumeBarData;
 using Npgsql;
@@ -120,7 +121,9 @@ builder.Services.AddDbContextFactory<AdaptiveObserverDbContext>(options =>
 
 builder.Services.Configure<FlatTradeOptions>(builder.Configuration.GetSection(FlatTradeOptions.SectionName));
 builder.Services.Configure<PricingOptions>(builder.Configuration.GetSection(PricingOptions.SectionName));
-builder.Services.AddHttpClient<FlatTradeAuthClient>();
+// Authenticated broker traffic (token exchange, option chain) goes through the shared transport (FlatTrade:Proxy).
+builder.Services.AddFlatTradeBrokerClient();
+builder.Services.AddSingleton<FlatTradeConnectivityStore>();
 
 builder.Services.AddSingleton<LiveDataService>();
 builder.Services.AddSingleton<AdaptiveObserverDataService>();

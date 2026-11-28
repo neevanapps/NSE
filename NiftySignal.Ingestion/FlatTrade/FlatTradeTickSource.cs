@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using NiftySignal.Domain.Abstractions;
 using NiftySignal.Domain.Entities;
 using NiftySignal.Domain.Enums;
+using NiftySignal.Ingestion.FlatTrade.Connectivity;
 
 namespace NiftySignal.Ingestion.FlatTrade;
 
@@ -30,8 +31,12 @@ public sealed class FlatTradeTickSource(
     string accessToken,
     IReadOnlyList<(Exchange Exchange, string Token)> subscriptions,
     IDataGapRecorder dataGapRecorder,
-    ILogger<FlatTradeTickSource> logger) : ITickSource
+    ILogger<FlatTradeTickSource> logger,
+    FlatTradeConnectivity? connectivity = null) : ITickSource
 {
+    // Never unproxied by omission: without the shared instance, build one from the same options (disabled = .NET default).
+    readonly FlatTradeConnectivity _connectivity = connectivity ?? new FlatTradeConnectivity(options.Proxy);
+
     // Additions requested live, after the session's already connected (e.g. a dashboard
     // user watching a strike outside the originally-resolved ATM band). Kept separately
     // from the fixed `subscriptions` list (rather than mutating it) because it also has to
@@ -83,6 +88,7 @@ public sealed class FlatTradeTickSource(
     async Task PumpAsync(ChannelWriter<Tick> writer, CancellationToken ct)
     {
         var policy = new ReconnectionPolicy();
+        _connectivity.ReportFeedExpected(true);
 
         try
         {
@@ -146,6 +152,7 @@ public sealed class FlatTradeTickSource(
         }
         finally
         {
+            _connectivity.ReportFeedExpected(false);
             writer.TryComplete();
         }
     }
@@ -153,9 +160,12 @@ public sealed class FlatTradeTickSource(
     async Task RunSessionAsync(ChannelWriter<Tick> writer, ReconnectionPolicy policy, CancellationToken ct)
     {
         using var ws = new ClientWebSocket();
-        await ws.ConnectAsync(new Uri(options.WebSocketUrl), ct);
-        logger.LogInformation("FlatTrade WebSocket connected");
+        await _connectivity.ConnectAsync(ws, new Uri(options.WebSocketUrl), ct);
+        logger.LogInformation("FlatTrade WebSocket connected{Via}", _connectivity.ProxyEnabled ? " through the configured proxy" : "");
 
+        // A confirmed egress mismatch closes the open feed; a failed IP check alone does not.
+        var mismatch = _connectivity.MismatchToken;
+        using var feedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, mismatch);
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var heartbeat = HeartbeatLoopAsync(ws, sessionCts.Token);
         var subscriptionDrain = DrainSubscriptionRequestsAsync(ws, sessionCts.Token);
@@ -170,7 +180,16 @@ public sealed class FlatTradeTickSource(
 
             while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
             {
-                var json = await ReceiveMessageAsync(ws, buffer, ct);
+                string? json;
+                try
+                {
+                    json = await ReceiveMessageAsync(ws, buffer, feedCts.Token);
+                }
+                catch (Exception) when (mismatch.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    throw new FlatTradeConnectivityException("Feed closed: the proxy egress address no longer matches the expected static IP.");
+                }
+
                 if (json is null)
                 {
                     logger.LogWarning("FlatTrade WebSocket closed by server");
@@ -186,6 +205,12 @@ public sealed class FlatTradeTickSource(
                 if (msg.Type == "ak")
                 {
                     policy.RecordSuccess();
+
+                    // Reported only; the connection handling below is unchanged.
+                    if (string.Equals(msg.Status, "NOT_OK", StringComparison.OrdinalIgnoreCase))
+                        _connectivity.ReportBrokerAuthenticationFailure("the WebSocket connect request was answered NOT_OK");
+                    else
+                        _connectivity.ReportBrokerAuthenticationSuccess();
 
                     // The actual "the outage is over" moment -- authenticated and about to
                     // resume streaming, not "the session object eventually returned" (see
@@ -217,6 +242,7 @@ public sealed class FlatTradeTickSource(
                     // and this flows straight into a persisted Tick.ReceivedAt.
                     if (feedState.ToTick(DateTimeOffset.UtcNow) is { } tick)
                     {
+                        _connectivity.ReportMarketData();
                         await writer.WriteAsync(tick, ct);
                     }
                 }

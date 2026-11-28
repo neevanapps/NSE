@@ -24,4 +24,7 @@ public sealed class FlatTradeOptions
     public string AuthorizeUrl => $"https://auth.flattrade.in/?app_key={ApiKey}";
 
     public string TokenExchangeUrl { get; set; } = "https://authapi.flattrade.in/trade/apitoken";
+
+    /// <summary>"FlatTrade:Proxy" -- the static-IP egress proxy for authenticated broker traffic. Disabled by default.</summary>
+    public Connectivity.FlatTradeProxyOptions Proxy { get; set; } = new();
 }

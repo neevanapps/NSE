@@ -1,0 +1,102 @@
+@implements IDisposable
+@using NiftySignal.Domain
+@using NiftySignal.Dashboard.Services
+@using NiftySignal.Ingestion.FlatTrade.Connectivity
+@inject FlatTradeConnectivity Connectivity
+@inject FlatTradeConnectivityStore Store
+
+@* Compact FlatTrade proxy status, one row per process. Hidden entirely while the proxy is disabled. *@
+@{
+    var local = Connectivity.Snapshot();
+    var host = Store.Host;
+}
+@if (local.State != FlatTradeProxyState.Disabled || (host is not null && host.State != FlatTradeProxyState.Disabled))
+{
+    <div class="panel" style="display:flex; gap:20px; flex-wrap:wrap; align-items:center; padding:8px 14px; font-size:13px;">
+        <span class="text-faint">FlatTrade proxy</span>
+        @Row("Dashboard", local)
+        @if (host is null)
+        {
+            <span><span class="text-faint">Host</span> <span class="badge badge-warn">No report</span></span>
+        }
+        else if (DateTimeOffset.UtcNow - host.ReportedUtc > HostReportLimit)
+        {
+            <span><span class="text-faint">Host</span> <span class="badge badge-warn">No report since @Ist(host.ReportedUtc) IST</span></span>
+        }
+        else
+        {
+            @Row("Host", host)
+        }
+        <span class="mono text-faint">expected @(local.ExpectedEgressIp ?? host?.ExpectedEgressIp ?? "-")</span>
+        @if (host is not null && FlatTradeConnectivityStore.SettingsDifference(local, host) is { } difference)
+        {
+            <span class="badge badge-bear">@difference</span>
+        }
+    </div>
+}
+
+@code {
+    static readonly TimeSpan HostReportLimit = TimeSpan.FromSeconds(60);
+    Timer? _timer;
+
+    protected override void OnInitialized() =>
+        _timer = new Timer(_ => InvokeAsync(StateHasChanged), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+
+    RenderFragment Row(string process, FlatTradeConnectivitySnapshot s) => @<span title="@s.Detail">
+        <span class="text-faint">@process</span>
+        <span class="badge @Badge(s.State)">@Label(s.State)</span>
+        @if (s.BrokerBlocked)
+        {
+            <span class="badge badge-bear">Broker blocked</span>
+        }
+        @if (s.FailedChecks > 0)
+        {
+            <span class="text-faint">@s.FailedChecks failed check(s)</span>
+        }
+        @if (s.BrokerFailureUtc is { } brokerFailure)
+        {
+            <span class="badge badge-warn">Broker request failed @Ist(brokerFailure)</span>
+        }
+        @if (s.ObservedEgressIp is not null)
+        {
+            <span class="mono text-dim">@s.ObservedEgressIp</span>
+        }
+        @if (s.LastVerifiedUtc is { } verified)
+        {
+            <span class="text-faint">verified @Ist(verified)</span>
+        }
+        @if (s.BrokerAuthFailureUtc is not null)
+        {
+            <span class="badge badge-bear">Broker auth failed</span>
+        }
+        @if (s.MarketDataStale)
+        {
+            <span class="badge badge-warn">Market data stale</span>
+        }
+    </span>;
+
+    static string Badge(FlatTradeProxyState state) => state switch
+    {
+        FlatTradeProxyState.Verified => "badge-bull",
+        FlatTradeProxyState.EgressMismatch or FlatTradeProxyState.ProxyTransportFailure or FlatTradeProxyState.ConfigurationInvalid
+            or FlatTradeProxyState.VerificationStale => "badge-bear",
+        _ => "badge-warn",
+    };
+
+    static string Label(FlatTradeProxyState state) => state switch
+    {
+        FlatTradeProxyState.Verified => "Egress verified",
+        FlatTradeProxyState.EgressMismatch => "IP mismatch",
+        FlatTradeProxyState.VerificationStale => "Verification stale",
+        FlatTradeProxyState.ProxyTransportFailure => "Proxy unreachable",
+        FlatTradeProxyState.ConfigurationInvalid => "Config invalid - blocked",
+        FlatTradeProxyState.EgressCheckUnavailable => "IP check unavailable",
+        FlatTradeProxyState.ReplayBlocked => "Replay - broker blocked",
+        FlatTradeProxyState.Disabled => "Disabled",
+        _ => "Not verified",
+    };
+
+    static string Ist(DateTimeOffset utc) => utc.ToOffset(TimeSpan.FromHours(5.5)).ToString("HH:mm:ss");
+
+    public void Dispose() => _timer?.Dispose();
+}

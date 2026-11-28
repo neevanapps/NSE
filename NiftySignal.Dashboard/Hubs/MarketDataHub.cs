@@ -34,6 +34,11 @@ public sealed class MarketDataHub(LiveDataService liveData, AdaptiveObserverData
         return liveData.RefreshTradesAsync();
     }
 
+    /// <summary>Host's FlatTrade connectivity state, held in memory for the compact panel.</summary>
+    public void PushFlatTradeConnectivity(
+        NiftySignal.Domain.FlatTradeConnectivitySnapshot snapshot,
+        [Microsoft.AspNetCore.Mvc.FromServices] FlatTradeConnectivityStore store) => store.ApplyHost(snapshot);
+
     /// <summary>
     /// Host calls this only after a completed adaptive-bar package commits. The payload is an
     /// invalidation key, not market state; Blazor reads the authoritative adaptive DB immediately.
