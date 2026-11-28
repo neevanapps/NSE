@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using NiftySignal.Ingestion.FlatTrade.Connectivity;
 
 namespace FlatTradeSpike;
 
@@ -11,7 +12,7 @@ namespace FlatTradeSpike;
 /// sync-over-async style (blocking .Wait() calls) -- this is async/await throughout,
 /// which is what the real NiftySignal.Ingestion worker will need anyway.
 /// </summary>
-public sealed class FlatTradeFeedClient(string wsUrl, string uid, string accessToken) : IAsyncDisposable
+public sealed class FlatTradeFeedClient(string wsUrl, string uid, string accessToken, FlatTradeConnectivity connectivity) : IAsyncDisposable
 {
     readonly ClientWebSocket _ws = new();
     readonly TaskCompletionSource _sessionEstablished = new();
@@ -26,7 +27,7 @@ public sealed class FlatTradeFeedClient(string wsUrl, string uid, string accessT
     {
         _log = new StreamWriter(logFilePath, append: false) { AutoFlush = true };
 
-        await _ws.ConnectAsync(new Uri(wsUrl), ct);
+        await connectivity.ConnectAsync(_ws, new Uri(wsUrl), ct);
         Console.WriteLine("[ws] connected");
 
         _receiveLoop = ReceiveLoopAsync(ct);
@@ -49,7 +50,7 @@ public sealed class FlatTradeFeedClient(string wsUrl, string uid, string accessT
 
     async Task SendAsync(string json, CancellationToken ct)
     {
-        Console.WriteLine($"[ws send] {json}");
+        Console.WriteLine($"[ws send] {json.Replace(accessToken, "[redacted]", StringComparison.Ordinal)}");
         var bytes = Encoding.UTF8.GetBytes(json);
         await _ws.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, ct);
     }

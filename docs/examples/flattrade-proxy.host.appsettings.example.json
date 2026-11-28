@@ -1,0 +1,19 @@
+{
+  "FlatTrade": {
+    "Proxy": {
+      "Enabled": true,
+      "Scheme": "http",
+      "Host": "proxy.example.invalid",
+      "Port": 10000,
+      "Username": "<proxy-username>",
+      "Password": "<proxy-password: or leave out and set FLATTRADE_PROXY_PASSWORD>",
+      "ExpectedEgressIp": "2001:db8::1",
+      "EgressCheckUrl": "https://ifconfig.co/ip",
+      "EgressCheckIntervalSeconds": 300,
+      "EgressCheckTimeoutSeconds": 15,
+      "MaxVerificationAgeSeconds": 900,
+      "MarketDataStaleAfterSeconds": 60,
+      "ConnectTimeoutSeconds": 30
+    }
+  }
+}

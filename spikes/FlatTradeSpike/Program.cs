@@ -1,4 +1,5 @@
 using FlatTradeSpike;
+using NiftySignal.Ingestion.FlatTrade.Connectivity;
 
 const string WsUrl = "wss://piconnect.flattrade.in/PiConnectWSAPI/";
 
@@ -14,7 +15,25 @@ if (config is null)
     return 1;
 }
 
-using var http = new HttpClient();
+// Broker access goes through the shared proxy transport ("Proxy" object in this tool's appsettings.Local.json,
+// password from FLATTRADE_PROXY_PASSWORD). A direct run must be asked for with --direct, and is refused while proxy
+// mode is enabled here or through FlatTrade__Proxy__Enabled.
+var direct = args.Contains("--direct");
+args = [.. args.Where(a => a != "--direct")];
+var proxy = (config.Proxy ?? new FlatTradeProxyOptions())
+    .WithPassword(Environment.GetEnvironmentVariable(FlatTradeProxyOptions.PasswordVariable));
+var proxyModeElsewhere = string.Equals(Environment.GetEnvironmentVariable("FlatTrade__Proxy__Enabled"), "true", StringComparison.OrdinalIgnoreCase);
+var connectivity = new FlatTradeConnectivity(proxy);
+
+if (args.Length > 0 && !proxy.Enabled && (!direct || proxyModeElsewhere))
+{
+    Console.WriteLine(proxyModeElsewhere
+        ? "Refused: proxy mode is enabled in the environment but this tool has no enabled \"Proxy\" configuration."
+        : "Refused: no proxy is configured. Configure \"Proxy\", or pass --direct only if no proxy is meant to be used.");
+    return 1;
+}
+
+using var http = new HttpClient(connectivity.CreateHttpHandler());
 var rest = new FlatTradeRestClient(http, config.ApiKey, config.ApiSecret);
 
 // Two-step, non-interactive by design: step 1 (no args) prints the authorize URL and
@@ -98,7 +117,7 @@ var outputDir = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "output
 Directory.CreateDirectory(outputDir);
 var logPath = Path.Combine(outputDir, $"ticks-{DateTime.Now:yyyyMMdd-HHmmss}.log");
 
-await using var feed = new FlatTradeFeedClient(WsUrl, config.UserId, token);
+await using var feed = new FlatTradeFeedClient(WsUrl, config.UserId, token, connectivity);
 await feed.ConnectAsync(logPath, CancellationToken.None);
 await feed.SubscribeTouchlineAsync(option.Exch, option.Token, CancellationToken.None);
 await feed.SubscribeDepthAsync(option.Exch, option.Token, CancellationToken.None);

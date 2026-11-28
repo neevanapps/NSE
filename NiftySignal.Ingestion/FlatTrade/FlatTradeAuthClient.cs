@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using NiftySignal.Domain.Enums;
 using Microsoft.Extensions.Options;
+using NiftySignal.Ingestion.FlatTrade.Connectivity;
 
 namespace NiftySignal.Ingestion.FlatTrade;
 
@@ -27,9 +28,12 @@ public sealed record OptionChainEntry(
 /// a "status" field, but the real response uses "stat" like every other FlatTrade
 /// endpoint. Docs were wrong on that one detail; this now matches the verified live shape.
 /// </summary>
-public sealed class FlatTradeAuthClient(HttpClient http, IOptions<FlatTradeOptions> options)
+public sealed class FlatTradeAuthClient(HttpClient http, IOptions<FlatTradeOptions> options, FlatTradeConnectivity? connectivity = null)
 {
-    readonly FlatTradeOptions _options = options.Value;
+    // With the proxy enabled, an instance not built by the shared registration has no proxied handler: refuse it.
+    readonly FlatTradeOptions _options = options.Value.Proxy.Enabled && connectivity is null
+        ? throw new InvalidOperationException("FlatTrade proxy is enabled: build FlatTradeAuthClient through AddFlatTradeBrokerClient.")
+        : options.Value;
 
     public string AuthorizeUrl => _options.AuthorizeUrl;
 
@@ -62,16 +66,16 @@ public sealed class FlatTradeAuthClient(HttpClient http, IOptions<FlatTradeOptio
         using var content = new StringContent(payload, Encoding.UTF8, "application/json");
 
         using var response = await http.PostAsync(_options.TokenExchangeUrl, content, cancellationToken);
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        var parsed = await ReadAsync<TokenExchangeResponse>(response, "token exchange", cancellationToken);
 
-        var parsed = JsonSerializer.Deserialize<TokenExchangeResponse>(body, JsonOpts)
-            ?? throw new InvalidOperationException("Empty response from FlatTrade token exchange.");
-
-        if (!string.Equals(parsed.Stat, "Ok", StringComparison.OrdinalIgnoreCase) || parsed.Token is null)
+        if (!response.IsSuccessStatusCode || !string.Equals(parsed.Stat, "Ok", StringComparison.OrdinalIgnoreCase) || parsed.Token is null)
         {
-            throw new InvalidOperationException($"FlatTrade token exchange failed: {parsed.Emsg ?? body}");
+            var reason = FlatTradeRedaction.Sanitize(parsed.Emsg);
+            connectivity?.ReportBrokerAuthenticationFailure($"token exchange: {reason}");
+            throw Failure("token exchange", response, reason);
         }
 
+        connectivity?.ReportBrokerAuthenticationSuccess();
         return new FlatTradeSessionToken(parsed.Token, parsed.Client ?? _options.UserId);
     }
 
@@ -90,10 +94,13 @@ public sealed class FlatTradeAuthClient(HttpClient http, IOptions<FlatTradeOptio
         using var content = new StringContent($"jData={jData}&jKey={sessionToken}", Encoding.UTF8, "text/plain");
 
         using var response = await http.PostAsync(_options.RestBaseUrl + "SearchScrip", content, cancellationToken);
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        var parsed = await ReadAsync<SearchScripResponse>(response, "SearchScrip", cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw RejectedCall("SearchScrip", response, parsed.Emsg);
+        }
 
-        var parsed = JsonSerializer.Deserialize<SearchScripResponse>(body, JsonOpts);
-        if (parsed?.Values is null)
+        if (parsed.Values is null)
         {
             return [];
         }
@@ -114,14 +121,11 @@ public sealed class FlatTradeAuthClient(HttpClient http, IOptions<FlatTradeOptio
         using var content = new StringContent($"jData={jData}&jKey={sessionToken}", Encoding.UTF8, "text/plain");
 
         using var response = await http.PostAsync(_options.RestBaseUrl + "GetQuotes", content, cancellationToken);
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        var parsed = await ReadAsync<GetQuotesResponse>(response, "GetQuotes", cancellationToken);
 
-        var parsed = JsonSerializer.Deserialize<GetQuotesResponse>(body, JsonOpts)
-            ?? throw new InvalidOperationException("Empty response from FlatTrade GetQuotes.");
-
-        if (!string.Equals(parsed.Stat, "Ok", StringComparison.OrdinalIgnoreCase) || parsed.Lp is null)
+        if (!response.IsSuccessStatusCode || !string.Equals(parsed.Stat, "Ok", StringComparison.OrdinalIgnoreCase) || parsed.Lp is null)
         {
-            throw new InvalidOperationException($"FlatTrade GetQuotes failed: {parsed.Emsg ?? body}");
+            throw RejectedCall("GetQuotes", response, parsed.Emsg);
         }
 
         return new QuoteSnapshot(
@@ -145,12 +149,10 @@ public sealed class FlatTradeAuthClient(HttpClient http, IOptions<FlatTradeOptio
         using var content = new StringContent($"jData={jData}&jKey={sessionToken}", Encoding.UTF8, "text/plain");
 
         using var response = await http.PostAsync(_options.RestBaseUrl + "GetOptionChain", content, cancellationToken);
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
-
-        var parsed = JsonSerializer.Deserialize<GetOptionChainResponse>(body, JsonOpts);
-        if (!string.Equals(parsed?.Stat, "Ok", StringComparison.OrdinalIgnoreCase) || parsed?.Values is null)
+        var parsed = await ReadAsync<GetOptionChainResponse>(response, "GetOptionChain", cancellationToken);
+        if (!response.IsSuccessStatusCode || !string.Equals(parsed.Stat, "Ok", StringComparison.OrdinalIgnoreCase) || parsed.Values is null)
         {
-            throw new InvalidOperationException($"FlatTrade GetOptionChain failed: {parsed?.Emsg ?? body}");
+            throw RejectedCall("GetOptionChain", response, parsed.Emsg);
         }
 
         return [.. parsed.Values
@@ -163,6 +165,36 @@ public sealed class FlatTradeAuthClient(HttpClient http, IOptions<FlatTradeOptio
                 decimal.Parse(v.Strprc, CultureInfo.InvariantCulture),
                 int.Parse(v.Ls, CultureInfo.InvariantCulture),
                 decimal.Parse(v.Ti, CultureInfo.InvariantCulture)))];
+    }
+
+    /// <summary>Parses a broker answer without ever putting the response body into an exception.</summary>
+    static async Task<T> ReadAsync<T>(HttpResponseMessage response, string call, CancellationToken ct) where T : class
+    {
+        var body = await response.Content.ReadAsStringAsync(ct);
+        try
+        {
+            if (JsonSerializer.Deserialize<T>(body, JsonOpts) is { } parsed) return parsed;
+        }
+        catch (JsonException)
+        {
+            // Deliberately dropped: its message can quote the body.
+        }
+
+        throw Failure(call, response, "the response was not the expected JSON");
+    }
+
+    InvalidOperationException RejectedCall(string call, HttpResponseMessage response, string? emsg)
+    {
+        var reason = FlatTradeRedaction.Sanitize(emsg);
+        if (FlatTradeRedaction.IsAuthenticationMessage(emsg)) connectivity?.ReportBrokerAuthenticationFailure($"{call}: {reason}");
+        return Failure(call, response, reason);
+    }
+
+    static InvalidOperationException Failure(string call, HttpResponseMessage response, string reason)
+    {
+        var status = (int)response.StatusCode;
+        var message = $"FlatTrade {call} failed (HTTP {status}): {reason}";
+        return status >= 500 || status == 429 ? new FlatTradeTransientException(message) : new InvalidOperationException(message);
     }
 
     public static string ExchangeCode(Exchange exchange) => exchange switch
@@ -200,7 +232,7 @@ public sealed class FlatTradeAuthClient(HttpClient http, IOptions<FlatTradeOptio
 
     record SearchScripRequest(string Uid, string Exch, string Stext);
 
-    record SearchScripResponse(string? Stat, List<ScripItem>? Values);
+    record SearchScripResponse(string? Stat, string? Emsg, List<ScripItem>? Values);
 
     record ScripItem(string Exch, string Tsym, string Token);
 

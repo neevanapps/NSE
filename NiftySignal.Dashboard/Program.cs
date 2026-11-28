@@ -11,6 +11,7 @@ using NiftySignal.Dashboard.Hubs;
 using NiftySignal.Dashboard.Services;
 using NiftySignal.Domain.Configuration;
 using NiftySignal.Ingestion.FlatTrade;
+using NiftySignal.Ingestion.FlatTrade.Connectivity;
 using NiftySignal.Persistence;
 using NiftySignal.VolumeBarData;
 using Npgsql;
@@ -137,8 +138,11 @@ builder.Services.AddDbContextFactory<AdaptiveObserverDbContext>(options =>
 
 builder.Services.Configure<FlatTradeOptions>(builder.Configuration.GetSection(FlatTradeOptions.SectionName));
 builder.Services.Configure<PricingOptions>(builder.Configuration.GetSection(PricingOptions.SectionName));
-var flatTradeClient = builder.Services.AddHttpClient<FlatTradeAuthClient>();
-if (replay) flatTradeClient.ConfigurePrimaryHttpMessageHandler(() => new ReplayBlockedHandler());
+// Authenticated broker traffic (token exchange, option chain) goes through the shared transport (FlatTrade:Proxy).
+builder.Services.AddFlatTradeBrokerClient();
+// Replay: configured after the broker client so that this handler wins (the shared transport refuses in replay as well).
+if (replay) builder.Services.AddHttpClient<FlatTradeAuthClient>().ConfigurePrimaryHttpMessageHandler(() => new ReplayBlockedHandler());
+builder.Services.AddSingleton<FlatTradeConnectivityStore>();
 
 builder.Services.AddSingleton<LiveDataService>();
 builder.Services.AddSingleton<AdaptiveObserverDataService>();

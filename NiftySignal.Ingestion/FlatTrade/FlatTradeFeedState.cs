@@ -30,7 +30,8 @@ public sealed record RawFeedMessage(
     [property: JsonPropertyName("sp2")] string? Ask2Price, [property: JsonPropertyName("sq2")] string? Ask2Qty,
     [property: JsonPropertyName("sp3")] string? Ask3Price, [property: JsonPropertyName("sq3")] string? Ask3Qty,
     [property: JsonPropertyName("sp4")] string? Ask4Price, [property: JsonPropertyName("sq4")] string? Ask4Qty,
-    [property: JsonPropertyName("sp5")] string? Ask5Price, [property: JsonPropertyName("sq5")] string? Ask5Qty);
+    [property: JsonPropertyName("sp5")] string? Ask5Price, [property: JsonPropertyName("sq5")] string? Ask5Qty,
+    [property: JsonPropertyName("s")] string? Status = null);
 
 /// <summary>
 /// Per-token running state, merged field-by-field from a sequence of raw feed messages.

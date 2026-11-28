@@ -1,4 +1,5 @@
 using System.Text.Json;
+using NiftySignal.Ingestion.FlatTrade.Connectivity;
 
 namespace FlatTradeSpike;
 
@@ -6,7 +7,7 @@ namespace FlatTradeSpike;
 /// Loaded from appsettings.Local.json (gitignored, sits next to this file). Never commit
 /// real values -- follow the same convention as NiftySignal.Host.
 /// </summary>
-public sealed record SpikeConfig(string UserId, string ApiKey, string ApiSecret)
+public sealed record SpikeConfig(string UserId, string ApiKey, string ApiSecret, FlatTradeProxyOptions? Proxy = null)
 {
     public static SpikeConfig? Load(string path)
     {
