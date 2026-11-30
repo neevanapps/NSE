@@ -83,9 +83,9 @@ public static class AlertFormatter
         return head + e switch
         {
             EntryFilled f when entry is not null => $"ENTRY {Contract(entry)} | fill {f.FillPrice:0.00} x{f.Quantity} (fees {f.Fees:0.00}) | signal {entry.SignalId} | bar {f.BarSeq} | {Time(f.At)}",
-            ExitFilled x when entry is not null => $"EXIT {Contract(entry)} x{x.Quantity} | entry {entry.FillPrice:0.00} @ {Time(entry.EntryAt)} | exit {x.FillPrice:0.00} @ {Time(x.At)} | reason {x.Reason} | gross {x.GrossPnl:0.00} | fees {x.GrossPnl - x.NetPnl:0.00} (entry+exit) | net {x.NetPnl:0.00} | held {Hold(x.At - entry.EntryAt)} | bar {x.BarSeq}",
+            ExitFilled x when entry is not null => $"EXIT {Contract(entry)} x{x.Quantity} | entry {entry.FillPrice:0.00} @ {Time(entry.EntryAt)} | exit {x.FillPrice:0.00} @ {Time(x.At)} | reason {ExitLabel.Of(x.Reason, x.Detail)} | gross {x.GrossPnl:0.00} | fees {x.GrossPnl - x.NetPnl:0.00} (entry+exit) | net {x.NetPnl:0.00} | held {Hold(x.At - entry.EntryAt)} | bar {x.BarSeq}",
             EntryFilled f => $"ENTRY {f.Right.ToString().ToUpperInvariant()} {f.Token} | fill {f.FillPrice:0.00} x{f.Quantity} (fees {f.Fees:0.00}) | bar {f.BarSeq} | {Time(f.At)}",
-            ExitFilled x => $"EXIT {x.PositionId.Split(':').Last()} x{x.Quantity} @ {x.FillPrice:0.00} | reason {x.Reason} | gross {x.GrossPnl:0.00} | fees {x.GrossPnl - x.NetPnl:0.00} (entry+exit) | net {x.NetPnl:0.00} | bar {x.BarSeq} | {Time(x.At)}",
+            ExitFilled x => $"EXIT {x.PositionId.Split(':').Last()} x{x.Quantity} @ {x.FillPrice:0.00} | reason {ExitLabel.Of(x.Reason, x.Detail)} | gross {x.GrossPnl:0.00} | fees {x.GrossPnl - x.NetPnl:0.00} (entry+exit) | net {x.NetPnl:0.00} | bar {x.BarSeq} | {Time(x.At)}",
             EntryRejected r => $"ORDER REJECTED {r.Right?.ToString().ToUpperInvariant() ?? "-"} | {r.Reason} | {Cut(r.Detail)} | bar {r.BarSeq} | {Time(r.At)}",
             StrategyFaulted s => $"EXECUTION FAILURE: strategy stopped | {Cut(s.Message)} | bar {s.BarSeq} | {Time(s.At)}",
             PositionUnresolved u => $"EXECUTION FAILURE: position UNRESOLVED (no exit fill) | {Cut(u.Detail)} | bar {u.BarSeq} | {Time(u.At)}",

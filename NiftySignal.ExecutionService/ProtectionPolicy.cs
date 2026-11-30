@@ -12,7 +12,7 @@ public sealed record ObserverState(
 
 public sealed record ProtectionContext(
     DateTimeOffset Now, TimeOnly IstTime, ObserverState Observer, bool HasOpenPositions, TimeSpan NotLiveFor, DateTimeOffset? LatestMarketDataAt, bool Reconciled, string? FrameProblem,
-    DateTimeOffset? OldestUnprocessedTickAt = null, DateTimeOffset? TicksReadFrom = null, bool BarEvaluationOverdue = false);
+    DateTimeOffset? OldestUnprocessedTickAt = null, DateTimeOffset? TicksReadFrom = null, bool BarEvaluationOverdue = false, DateTimeOffset? ObserverReadAt = null, DateTimeOffset? BarsBehindSince = null);
 
 /// <summary>
 /// The independent fail-closed gate (decision A6). Pure. <see cref="SafetyState.EntryBlock"/> forbids entries; <see cref="SafetyState.Invalidate"/> marks the blocks that also consume pending intents
@@ -21,7 +21,7 @@ public sealed record ProtectionContext(
 /// </summary>
 public static class ProtectionPolicy
 {
-    static readonly TimeOnly ObserverClose = new(15, 30);
+    static readonly TimeOnly ObserverRequiredFrom = new(9, 20), ObserverClose = new(15, 30);
 
     /// <summary>Every processing-freshness entry block starts with this.</summary>
     public const string ProcessingPrefix = "observer processing";
@@ -43,6 +43,8 @@ public static class ProtectionPolicy
         else if (observer.Status is AdaptiveRuntimeStatus.RecoveryFailed or AdaptiveRuntimeStatus.Degraded) flatten = $"observer state is {observer.Status}";
         else if (observer.Status == AdaptiveRuntimeStatus.Closed && c.IstTime < ObserverClose) flatten = "observer closed the session early";
         else if (o.FlattenWhenNotLiveAfter > TimeSpan.Zero && c.NotLiveFor > o.FlattenWhenNotLiveAfter) flatten = "observer has not been live for longer than the configured limit";
+        // last, so that the causes above keep their own reason; it applies whatever the heartbeat and the status say
+        flatten ??= ProcessingLagLimit(c, o);
 
         var block = observer.ReadFailed ? "observer state is unreadable"
             : !observer.SessionExists ? "observer session is missing"
@@ -59,6 +61,20 @@ public static class ProtectionPolicy
             : !c.Reconciled ? "execution state is not reconciled with the ledger"
             : null;
         return new SafetyState(block ?? flatten, flatten, invalid ?? flatten);
+    }
+
+    /// <summary>
+    /// The protective limit on processing lag: something the Observer should have processed has been waiting for <see cref="ExecutionServiceOptions.ProtectiveProcessingLag"/> or longer - a market tick it has not
+    /// passed, or a completed bar that cannot be evaluated. Nothing waiting (a quiet market, a slowly forming bar) is never a lag. The wait is measured up to the instant the Observer state was read, so a slow
+    /// cycle of this service is not counted against the Observer. Not applied after the session close, nor before 09:20 unless a position is held.
+    /// </summary>
+    static string? ProcessingLagLimit(ProtectionContext c, ExecutionServiceOptions o)
+    {
+        if (c.IstTime >= ObserverClose || (!c.HasOpenPositions && c.IstTime < ObserverRequiredFrom)) return null;
+        var read = c.ObserverReadAt ?? c.Now;
+        return read - c.OldestUnprocessedTickAt >= o.ProtectiveProcessingLag || read - c.BarsBehindSince >= o.ProtectiveProcessingLag
+            ? FormattableString.Invariant($"{SafetyState.ProcessingLagPrefix} the protective limit of {o.ProtectiveProcessingLag.TotalSeconds:0} s")
+            : null;
     }
 
     /// <summary>

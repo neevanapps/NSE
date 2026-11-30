@@ -11,7 +11,7 @@ public sealed record V2PositionView(
 
 public sealed record V2TradeView(
     string StrategyId, string PositionId, OptionRight Right, string Token, double? Strike, int Quantity, DateTimeOffset EntryAt, decimal EntryPrice, DateTimeOffset ExitAt, decimal ExitPrice,
-    ExitReason ExitReason, decimal Gross, decimal Charges, decimal Net, decimal? Mfe, decimal? Mae);
+    ExitReason ExitReason, decimal Gross, decimal Charges, decimal Net, decimal? Mfe, decimal? Mae, string? ExitDetail = null);
 
 public sealed record V2RejectionView(string StrategyId, DateTimeOffset At, OptionRight? Right, RejectionReason Reason, string Detail);
 
@@ -80,7 +80,7 @@ public static class V2HomeProjection
                 if (exits.TryGetValue(f.PositionId, out var x))
                 {
                     var charges = f.Fees + x.Fees;
-                    closedHere.Add(new V2TradeView(id, f.PositionId, f.Right, f.Token, order?.Strike, f.Quantity, f.At, f.FillPrice, x.At, x.FillPrice, x.Reason, x.GrossPnl, charges, x.NetPnl, x.Mfe, x.Mae));
+                    closedHere.Add(new V2TradeView(id, f.PositionId, f.Right, f.Token, order?.Strike, f.Quantity, f.At, f.FillPrice, x.At, x.FillPrice, x.Reason, x.GrossPnl, charges, x.NetPnl, x.Mfe, x.Mae, x.Detail));
                 }
                 else if (!unresolved.Contains(f.PositionId))
                 {

@@ -355,6 +355,7 @@ public sealed class MarketDataIngestionWorker(
     {
         var buffer = new List<Tick>(FlushBatchSize);
         var lastFlush = DateTimeOffset.UtcNow;
+        var ingestion = new TickIngestionDiagnostics();
 
         try
         {
@@ -362,9 +363,12 @@ public sealed class MarketDataIngestionWorker(
             {
                 try
                 {
+                    var waitingFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+                    long lockedAt, engineDoneAt;
                     await _engineSync.WaitAsync(stoppingToken);
                     try
                     {
+                        lockedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                         _engine!.OnTick(tick);
                     }
                     finally
@@ -372,7 +376,10 @@ public sealed class MarketDataIngestionWorker(
                         _engineSync.Release();
                     }
 
+                    engineDoneAt = System.Diagnostics.Stopwatch.GetTimestamp();
                     await dashboardPush.PushTickAsync(tick, stoppingToken);
+                    ingestion.Tick(System.Diagnostics.Stopwatch.GetElapsedTime(waitingFrom, lockedAt), System.Diagnostics.Stopwatch.GetElapsedTime(lockedAt, engineDoneAt),
+                        System.Diagnostics.Stopwatch.GetElapsedTime(engineDoneAt));
 
                     // Monitoring only (see _tokenToUnderlying's own doc comment) -- never gates or
                     // filters anything; a token this session's universe doesn't recognize (e.g. a
@@ -384,7 +391,10 @@ public sealed class MarketDataIngestionWorker(
                     buffer.Add(tick);
                     if (buffer.Count >= FlushBatchSize || DateTimeOffset.UtcNow - lastFlush >= FlushInterval)
                     {
+                        var writeStarted = DateTimeOffset.UtcNow;
                         await FlushAsync(buffer, stoppingToken);
+                        if (ingestion.Flushed(buffer.Count, buffer[0].ReceivedAt, writeStarted, DateTimeOffset.UtcNow) is { } slow)
+                            logger.LogWarning("Ingestion diagnostic: {Flushes}.", slow);
                         buffer.Clear();
                         lastFlush = DateTimeOffset.UtcNow;
                     }

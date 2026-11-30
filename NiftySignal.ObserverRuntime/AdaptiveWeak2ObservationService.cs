@@ -26,7 +26,8 @@ public sealed class AdaptiveWeak2ObservationService(ILogger<AdaptiveWeak2Observa
         AdaptiveObserverDbContext observer,
         AdaptiveObserverSessionContext context,
         AdaptiveCompletedBarPackage package,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<CancellationToken, Task>? progress = null)
     {
         if (package.IsActionableWeak2)
         {
@@ -42,8 +43,28 @@ public sealed class AdaptiveWeak2ObservationService(ILogger<AdaptiveWeak2Observa
 
         foreach (var observation in due)
         {
-            await TryFinalizeAsync(source, observer, context, observation, package.FutureBar.BarSeq, ct);
+            await TryFinalizeAsync(source, observer, context, observation, package.FutureBar.BarSeq, ct, progress: progress);
         }
+    }
+
+    /// <summary>
+    /// Keeps the tick cache close to the head of the source between observations, so that a finalization after a long quiet gap does not have to read the whole gap at once. Reads at most one batch per call and
+    /// releases what no pending or future observation can ask about. It only loads rows that a finalization would load later: results do not depend on it. Returns false while more rows are waiting.
+    /// </summary>
+    public async Task<bool> AdvanceAsync(NiftySignalDbContext source, AdaptiveObserverDbContext observer,
+        AdaptiveObserverSessionContext context, CancellationToken ct)
+    {
+        var bars = observer.FutureBars.AsNoTracking().Where(x => x.SessionId == context.Session.Id);
+        if (await bars.Select(x => (int?)x.BarSeq).MaxAsync(ct) is not { } lastBarSeq) return true;
+        // The same floor as a finalization: the oldest base of a pending observation, or of one that could still trigger (its base is two bars before the trigger).
+        var oldestPending = await observer.Weak2Observations.AsNoTracking()
+            .Where(x => x.SessionId == context.Session.Id && x.Status == AdaptiveObservationStatus.PendingH5)
+            .Select(x => (int?)x.StrongBaseBarSeq).MinAsync(ct);
+        var floorSeq = Math.Max(1, lastBarSeq - 2);
+        if (oldestPending is { } pending && pending < floorSeq) floorSeq = pending;
+        var floor = await bars.Where(x => x.BarSeq >= floorSeq).OrderBy(x => x.BarSeq).Select(x => x.EndAvailableAtUtc).FirstAsync(ct);
+        Position(context, floor);
+        return await LoadBatchAsync(source, context, Tokens(context), _cachedFloor, ct);
     }
 
     public async Task FinalizeSessionAsync(
@@ -87,7 +108,7 @@ public sealed class AdaptiveWeak2ObservationService(ILogger<AdaptiveWeak2Observa
 
     // Audit finding F67: completed execution projections must be verified, not skipped, on restart.
     public async Task VerifyCompletedAsync(NiftySignalDbContext source, AdaptiveObserverDbContext observer,
-        AdaptiveObserverSessionContext context, CancellationToken ct)
+        AdaptiveObserverSessionContext context, CancellationToken ct, Func<CancellationToken, Task>? progress = null)
     {
         var completed = await observer.Weak2Observations.AsNoTracking()
             .Where(x => x.SessionId == context.Session.Id && x.Status == AdaptiveObservationStatus.Completed)
@@ -112,7 +133,7 @@ public sealed class AdaptiveWeak2ObservationService(ILogger<AdaptiveWeak2Observa
             // Observations are verified in trigger order, so their bases only move forward and earlier ticks can be released.
             await FinalizeFromSourceAsync(source, context, expected, bars[actual.StrongBaseBarSeq].EndAvailableAtUtc, bars[actual.StrongBaseBarSeq].EndAvailableAtUtc,
                 bars[actual.H5TargetBarSeq].EndAvailableAtUtc,
-                bars[actual.H5TargetBarSeq].Close - bars[actual.TriggerBarSeq].Close, sessionClosing: true, ct);
+                bars[actual.H5TargetBarSeq].Close - bars[actual.TriggerBarSeq].Close, sessionClosing: true, ct, progress);
             foreach (var property in typeof(AdaptiveWeak2ObservationRow).GetProperties())
             {
                 if (property.Name == nameof(AdaptiveWeak2ObservationRow.Id)) continue;
@@ -217,6 +238,9 @@ public sealed class AdaptiveWeak2ObservationService(ILogger<AdaptiveWeak2Observa
     /// <summary>Largest number of option ticks ever held at once (bounded-memory diagnostic).</summary>
     public int PeakCachedTicks { get; private set; }
 
+    /// <summary>Source batches read so far, by finalization, verification and <see cref="AdvanceAsync"/> together (diagnostic).</summary>
+    public int SourceBatchesRead { get; private set; }
+
     void Reset(AdaptiveObserverSessionContext context)
     {
         _cachedSessionId=context.Session.Id;_cachedDay=context.Session.TradeDate;_cachedRawId=0;
@@ -229,38 +253,16 @@ public sealed class AdaptiveWeak2ObservationService(ILogger<AdaptiveWeak2Observa
     /// ask about) plus, per token, the last tick and the last tick carrying open interest before it, which is everything <see cref="FinalizeFromCleanTicks"/> can read, so the result equals a whole-day load.
     /// </summary>
     async Task FinalizeFromSourceAsync(NiftySignalDbContext source,AdaptiveObserverSessionContext context,AdaptiveWeak2ObservationRow observation,
-        DateTimeOffset floor,DateTimeOffset baseEndUtc,DateTimeOffset targetEndUtc,double futuresH5Move,bool sessionClosing,CancellationToken ct)
+        DateTimeOffset floor,DateTimeOffset baseEndUtc,DateTimeOffset targetEndUtc,double futuresH5Move,bool sessionClosing,CancellationToken ct,
+        Func<CancellationToken,Task>? progress=null)
     {
-        floor=AdaptiveResearchClock.DiagnosticTime(floor);
-        // A request older than what has been released needs the rows again.
-        if (_cachedSessionId!=context.Session.Id || _cachedDay!=context.Session.TradeDate || floor<_cachedFloor) Reset(context);
-        _cachedFloor=floor;
-        var tokens=context.Options.Select(x=>x.Token).Distinct(StringComparer.Ordinal).ToArray();
-        var reader=new AdaptiveSourceTickReader();
-        foreach(var series in _cachedTicks.Values) Release(series,floor);
+        floor=Position(context,floor);
+        var tokens=Tokens(context);
         while(true)
         {
-            long? after=_cachedRawId>0?_cachedRawId:await AdaptiveSourceTickReader.FindStartCursorAsync(source,tokens,context.Session.TradeDate,ReadAhead,ct);
-            IReadOnlyList<(string Token,ObserverRawTick Tick)> batch=after is { } from
-                ? await reader.ReadRawAfterIdAsync(source,tokens,from,ct,context.Session.TradeDate,batchSize:SourceBatch)
-                : [];
-            var dirty=new HashSet<string>(StringComparer.Ordinal);
-            foreach(var item in batch)
-            {
-                _cachedRawId=Math.Max(_cachedRawId,item.Tick.Id);
-                if(item.Tick.ReceivedAt>_cachedReceived)_cachedReceived=item.Tick.ReceivedAt;
-                if(_cacheNormalizer.Process(item.Token,item.Tick) is not { } clean)continue;
-                if(!_cachedTicks.TryGetValue(item.Token,out var series))_cachedTicks[item.Token]=series=[];
-                series.Add(clean);dirty.Add(item.Token);
-            }
-            foreach(var token in dirty)
-            {
-                _cachedTicks[token].Sort(static (a,b)=> {
-                    var time=a.AvailableAt.CompareTo(b.AvailableAt);return time!=0?time:a.Id.CompareTo(b.Id); });
-            }
-            PeakCachedTicks=Math.Max(PeakCachedTicks,_cachedTicks.Values.Sum(x=>x.Count));
-            foreach(var token in dirty)Release(_cachedTicks[token],floor);
-            var exhausted=batch.Count<SourceBatch;
+            var exhausted=await LoadBatchAsync(source,context,tokens,floor,ct);
+            // A long read reports that it is moving (runtime heartbeat), from this loop and never from a timer.
+            if(progress is not null)await progress(ct);
 
             var candidate=Copy(observation);
             FinalizeFromCleanTicks(context,candidate,baseEndUtc,targetEndUtc,futuresH5Move,_cachedTicks,sessionClosing && exhausted);
@@ -272,6 +274,47 @@ public sealed class AdaptiveWeak2ObservationService(ILogger<AdaptiveWeak2Observa
                 return;
             }
         }
+    }
+
+    static string[] Tokens(AdaptiveObserverSessionContext context) => context.Options.Select(x=>x.Token).Distinct(StringComparer.Ordinal).ToArray();
+
+    /// <summary>Moves the cache to a new floor and releases what lies before it.</summary>
+    DateTimeOffset Position(AdaptiveObserverSessionContext context,DateTimeOffset floor)
+    {
+        floor=AdaptiveResearchClock.DiagnosticTime(floor);
+        // A request older than what has been released needs the rows again.
+        if (_cachedSessionId!=context.Session.Id || _cachedDay!=context.Session.TradeDate || floor<_cachedFloor) Reset(context);
+        _cachedFloor=floor;
+        foreach(var series in _cachedTicks.Values) Release(series,floor);
+        return floor;
+    }
+
+    /// <summary>Reads the next source batch into the cache. True when no further row was waiting. A failed read changes nothing.</summary>
+    async Task<bool> LoadBatchAsync(NiftySignalDbContext source,AdaptiveObserverSessionContext context,string[] tokens,DateTimeOffset floor,CancellationToken ct)
+    {
+        var reader=new AdaptiveSourceTickReader();
+        long? after=_cachedRawId>0?_cachedRawId:await AdaptiveSourceTickReader.FindStartCursorAsync(source,tokens,context.Session.TradeDate,ReadAhead,ct);
+        IReadOnlyList<(string Token,ObserverRawTick Tick)> batch=after is { } from
+            ? await reader.ReadRawAfterIdAsync(source,tokens,from,ct,context.Session.TradeDate,batchSize:SourceBatch)
+            : [];
+        SourceBatchesRead++;
+        var dirty=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var item in batch)
+        {
+            _cachedRawId=Math.Max(_cachedRawId,item.Tick.Id);
+            if(item.Tick.ReceivedAt>_cachedReceived)_cachedReceived=item.Tick.ReceivedAt;
+            if(_cacheNormalizer.Process(item.Token,item.Tick) is not { } clean)continue;
+            if(!_cachedTicks.TryGetValue(item.Token,out var series))_cachedTicks[item.Token]=series=[];
+            series.Add(clean);dirty.Add(item.Token);
+        }
+        foreach(var token in dirty)
+        {
+            _cachedTicks[token].Sort(static (a,b)=> {
+                var time=a.AvailableAt.CompareTo(b.AvailableAt);return time!=0?time:a.Id.CompareTo(b.Id); });
+        }
+        PeakCachedTicks=Math.Max(PeakCachedTicks,_cachedTicks.Values.Sum(x=>x.Count));
+        foreach(var token in dirty)Release(_cachedTicks[token],floor);
+        return batch.Count<SourceBatch;
     }
 
     /// <summary>Drops the ticks before the floor except the last one and the last one carrying open interest.</summary>
@@ -312,7 +355,7 @@ public sealed class AdaptiveWeak2ObservationService(ILogger<AdaptiveWeak2Observa
 
     async Task TryFinalizeAsync(NiftySignalDbContext source,AdaptiveObserverDbContext observer,
         AdaptiveObserverSessionContext context,AdaptiveWeak2ObservationRow observation,int currentBarSeq,
-        CancellationToken ct,bool sessionClosing=false)
+        CancellationToken ct,bool sessionClosing=false,Func<CancellationToken,Task>? progress=null)
     {
         var target=await observer.FutureBars.AsNoTracking().SingleOrDefaultAsync(x=>x.SessionId==context.Session.Id && x.BarSeq==observation.H5TargetBarSeq,ct);
         if(target is null)return;
@@ -326,7 +369,7 @@ public sealed class AdaptiveWeak2ObservationService(ILogger<AdaptiveWeak2Observa
         var floor=await observer.FutureBars.AsNoTracking().Where(x=>x.SessionId==context.Session.Id && x.BarSeq>=floorSeq)
             .OrderBy(x=>x.BarSeq).Select(x=>x.EndAvailableAtUtc).FirstAsync(ct);
         if(baseBar.EndAvailableAtUtc<floor)floor=baseBar.EndAvailableAtUtc;
-        await FinalizeFromSourceAsync(source,context,observation,floor,baseBar.EndAvailableAtUtc,target.EndAvailableAtUtc,target.Close-trigger.Close,sessionClosing,ct);
+        await FinalizeFromSourceAsync(source,context,observation,floor,baseBar.EndAvailableAtUtc,target.EndAvailableAtUtc,target.Close-trigger.Close,sessionClosing,ct,progress);
         await observer.SaveChangesAsync(ct);
         if(observation.Status==AdaptiveObservationStatus.Completed)
             logger.LogInformation("Adaptive Weak2 observation finalized: session={SessionId}, trigger={Trigger}, OI={OiGate}, H5PnL={Pnl:F2}",

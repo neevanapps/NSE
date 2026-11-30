@@ -247,7 +247,7 @@ public sealed class AdaptiveStateRecoveryService(
                                     unverifiedSidecars.Add(package.FutureBar.BarSeq);
                         }
                         using (AdaptiveLiveTelemetry.Source.StartActivity("recovery.observations"))
-                            await observations.ProcessPackageAsync(source, observer, context, package, ct);
+                            await observations.ProcessPackageAsync(source, observer, context, package, ct, progress.AdvancedAsync);
                         if (result.VerifiedExisting)
                         {
                             reconciled++;
@@ -298,7 +298,7 @@ public sealed class AdaptiveStateRecoveryService(
             if (!replayTriggers.SetEquals(persistedTriggers))
                 throw new InvalidOperationException("Adaptive observation restart trigger set differs from reconstructed source. Persisted history will not be overwritten.");
             using (AdaptiveLiveTelemetry.Source.StartActivity("recovery.verify"))
-                await observations.VerifyCompletedAsync(source, observer, context, ct);
+                await observations.VerifyCompletedAsync(source, observer, context, ct, progress.AdvancedAsync);
         }
         catch (Exception ex) when (restored is not null && ex is not OperationCanceledException)
         {

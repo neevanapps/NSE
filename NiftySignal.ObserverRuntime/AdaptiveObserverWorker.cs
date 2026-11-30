@@ -47,6 +47,9 @@ public sealed class AdaptiveObserverWorker(
     /// </summary>
     internal static readonly TimeSpan RuntimePersistInterval = TimeSpan.FromSeconds(1);
 
+    /// <summary>Time budget of the optional observation cache read in one poll: a slow source query is cancelled so that it cannot hold back live processing and the heartbeat.</summary>
+    internal static readonly TimeSpan ObservationCacheTimeLimit = TimeSpan.FromSeconds(2);
+
     LiveState? _live;
     DateOnly? _historyBootstrappedFor;
     DateOnly? _fixedHistoryFor;
@@ -68,6 +71,12 @@ public sealed class AdaptiveObserverWorker(
         /// <summary>Largest number of rows awaiting processing at once in any live poll (bounded-memory diagnostic).</summary>
         public int PeakPendingRows { get; set; }
         public DateTimeOffset? LastRuntimeFlushUtc { get; set; }
+        /// <summary>False while the watch-only observation cache is still behind the source: it is then advanced on every poll, otherwise once per <see cref="RuntimePersistInterval"/>.</summary>
+        public bool ObservationCacheCurrent { get; set; }
+        public DateTimeOffset? ObservationCacheAdvancedUtc { get; set; }
+        public DateTimeOffset? ObservationCacheWarnedUtc { get; set; }
+        internal LateTickDiagnostics LateTicks { get; } = new(context.Options.Select(x => x.Token), context.Definition.FutureToken);
+        internal PollStageDiagnostics Stages { get; } = new();
         /// <summary>Futures Top-5 depth feed (null when the flag is off). Shares the recovery feed's cursor and pending events.</summary>
         public FuturesDepth5Feed? Depth5Feed { get; } = recovered.Depth5Feed;
         /// <summary>False once a depth read failed in this live session: later bars then carry NO depth sidecar (never a partial one) until the next recovery replays and backfills them.</summary>
@@ -300,6 +309,7 @@ public sealed class AdaptiveObserverWorker(
         var observer = scope.ServiceProvider.GetRequiredService<AdaptiveObserverDbContext>();
 
         using var pollActivity = AdaptiveLiveTelemetry.Source.StartActivity("poll");
+        live.Stages.Begin();
         var stableCutoff = nowUtc - StableOrderingLag;
         var window = TimeSpan.FromSeconds(_recoveryOptions.ReadWindowSeconds);
         var batch = _recoveryOptions.LiveReadBatchSize;
@@ -315,13 +325,17 @@ public sealed class AdaptiveObserverWorker(
             var cursor = live.LastFetchedRawId;
             IReadOnlyList<(string Token, ObserverRawTick Tick)> raw = [];
             using (AdaptiveLiveTelemetry.Source.StartActivity("poll.read"))
+                using (PollStageDiagnostics.Time("read"))
             {
                 long? after = cursor > 0 ? cursor : await AdaptiveSourceTickReader.FindStartCursorAsync(source, live.Tokens, live.Context.Session.TradeDate, window, ct);
                 if (after is { } from)
                     raw = await tickReader.ReadRawAfterIdAsync(source, live.Tokens, from, ct, day: live.Context.Session.TradeDate, batchSize: batch);
             }
 
+            if (raw.Count > 0) live.Stages.RowsRead(raw.Count, _clock.GetUtcNow() - raw.Min(x => x.Tick.ReceivedAt));
+
             using (AdaptiveLiveTelemetry.Source.StartActivity("poll.normalize"))
+            using (PollStageDiagnostics.Time("normalize"))
             foreach (var item in raw)
             {
                 live.LastFetchedRawId = Math.Max(live.LastFetchedRawId, item.Tick.Id);
@@ -329,6 +343,8 @@ public sealed class AdaptiveObserverWorker(
                 var clean = live.Normalizer.Process(item.Token, item.Tick);
                 if (clean is { } tick && tick.AvailableAt >= (live.Context.Session.ObservationStartUtc ?? live.Context.Session.OpeningWindowStartUtc))
                 {
+                    if (live.LateTicks.Observe(item.Token, item.Tick, tick.AvailableAt, live.LastProcessedAvailableAt, _clock.GetUtcNow()) is { } late)
+                        logger.LogWarning("Observer diagnostic: {LateTick}.", late);
                     live.Pending.Add(new ObserverTokenTick(item.Token, tick));
                     live.PendingNeedsSort = true;
                 }
@@ -339,7 +355,8 @@ public sealed class AdaptiveObserverWorker(
             if (backlog && newestReceived.AddTicks(-1) - window < through) through = newestReceived.AddTicks(-1) - window;
             live.PeakPendingRows = Math.Max(live.PeakPendingRows, live.Pending.Count);
 
-            await PollDepthAsync(source, live, backlog ? newestReceived : null, ct);
+            using (PollStageDiagnostics.Time("depth"))
+                await PollDepthAsync(source, live, backlog ? newestReceived : null, ct);
 
             // Once sorted, removing a prefix preserves order, so an unchanged buffer is never re-sorted.
             if (live.PendingNeedsSort)
@@ -357,9 +374,12 @@ public sealed class AdaptiveObserverWorker(
             }
 
             await ProcessThroughAsync(through);
-            await TryCheckpointAsync(observer, live, ct);
+            using (PollStageDiagnostics.Time("checkpoint"))
+                await TryCheckpointAsync(observer, live, ct);
             if (!backlog) break;
         }
+
+        if (live.LateTicks.Summary(_clock.GetUtcNow()) is { } lateSummary) logger.LogInformation("Observer diagnostic: {LateTicks}.", lateSummary);
 
         // A publication that failed is retried by every poll, not only when another bar completes.
         if (live.RecoveredBarsUnpublished || live.UnpublishedBars.Count > 0) await PublishBarsAsync(observer, live, [], ct);
@@ -371,6 +391,7 @@ public sealed class AdaptiveObserverWorker(
         if (ShouldFlushRuntime(forceRuntimeFlush, completedBars, live.LastRuntimeFlushUtc, nowUtc))
         {
             using (AdaptiveLiveTelemetry.Source.StartActivity("poll.runtime"))
+                using (PollStageDiagnostics.Time("heartbeat"))
                 await persistence.UpdatePartialRuntimeAsync(
                     observer,
                     live.Context.Session.Id,
@@ -380,6 +401,41 @@ public sealed class AdaptiveObserverWorker(
                     live.LastProcessedTickId,
                     ct);
             live.LastRuntimeFlushUtc = nowUtc;
+        }
+
+        // The watch-only observation cache is kept current between observations, one batch at a time and after the heartbeat. A failure here only means a later finalization reads more.
+        if (!live.ObservationCacheCurrent || live.ObservationCacheAdvancedUtc is not { } advanced || nowUtc - advanced >= RuntimePersistInterval)
+        {
+            live.ObservationCacheAdvancedUtc = nowUtc;
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(ObservationCacheTimeLimit);
+            try
+            {
+                using (AdaptiveLiveTelemetry.Source.StartActivity("poll.observations-cache"))
+                using (PollStageDiagnostics.Time("observations.cache"))
+                    live.ObservationCacheCurrent = await observations.AdvanceAsync(source, observer, live.Context, budget.Token);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                live.ObservationCacheCurrent = true;
+                if (live.ObservationCacheWarnedUtc is not { } warned || nowUtc - warned >= TimeSpan.FromMinutes(1))
+                {
+                    live.ObservationCacheWarnedUtc = nowUtc;
+                    logger.LogWarning(ex, "Adaptive observation tick cache could not be advanced; it is tried again.");
+                }
+            }
+        }
+
+        if (live.Stages.End(_clock.GetUtcNow(), live.Context.Session.Id, live.Engine.FutureBars.LastOrDefault(x => x.IsComplete)?.BarSeq ?? 0, live.LastProcessedAvailableAt) is { } slowPoll)
+            logger.LogWarning("Observer diagnostic: {SlowPoll}.", slowPoll);
+
+        // Long work inside one poll still reports its own progress, from the working code and never from a timer.
+        async Task ReportProgressAsync(CancellationToken token)
+        {
+            if (Stopwatch.GetElapsedTime(catchUpMark) < RuntimePersistInterval) return;
+            using (PollStageDiagnostics.Time("heartbeat.progress"))
+                await persistence.UpdatePartialRuntimeAsync(observer, live.Context.Session.Id, live.Engine.PartialBar, _clock.GetUtcNow(), live.LastProcessedAvailableAt, live.LastProcessedTickId, token);
+            catchUpMark = Stopwatch.GetTimestamp();
         }
 
         async Task ProcessThroughAsync(DateTimeOffset through)
@@ -398,6 +454,7 @@ public sealed class AdaptiveObserverWorker(
                 if (live.OptionsDepth5Feed is { } optFeed && live.OptionsDepth5Healthy)
                     foreach (var depthEvent in optFeed.DrainThrough(groupTime)) live.Engine.ObserveDepth(depthEvent);
                 using (AdaptiveLiveTelemetry.Source.StartActivity("poll.engine"))
+                using (PollStageDiagnostics.Time("engine"))
                     packages = live.Engine.ProcessAvailabilityGroup(group);
                 if (live.OptionsDepth5Feed is not null && !live.OptionsDepth5Healthy)
                     packages = packages.Select(p => p.OptionsDepth5 is null ? p : p with { OptionsDepth5 = null }).ToList();
@@ -420,11 +477,13 @@ public sealed class AdaptiveObserverWorker(
                     barActivity?.SetTag("barSeq", package.FutureBar.BarSeq);
                     AdaptivePersistResult saved;
                     using (AdaptiveLiveTelemetry.Source.StartActivity("bar.core"))
+                using (PollStageDiagnostics.Time("persist"))
                         saved = await persistence.PersistOrVerifyAsync(observer, live.Context.Session, package, _clock.GetUtcNow(), ct);
                     // Supplemental sidecar rows are inserted/verified before the Dashboard is told, so a push never races ahead of them.
                     // The call never throws into the core observer (sidecar problems are logged and counted). A sidecar whose integrity could not be
                     // established (write/verify failed) is never handed to the paper path as verified (see PaperVerifiedCapBeforeBar) and the sidecar is retried each bar.
                     using (AdaptiveLiveTelemetry.Source.StartActivity("bar.sidecars"))
+                using (PollStageDiagnostics.Time("sidecars"))
                     {
                         if (!await supplemental.PersistAndVerifyAsync(observer, live.Context.Session, package, ct))
                             live.UnverifiedSidecars[package.FutureBar.BarSeq] = package;
@@ -437,6 +496,7 @@ public sealed class AdaptiveObserverWorker(
                         // Signal only after the DB transaction committed. Failure to notify must not
                         // change authoritative observer state; Dashboard can recover by reading DB.
                         using (AdaptiveLiveTelemetry.Source.StartActivity("bar.push"))
+                        using (PollStageDiagnostics.Time("dashboard.push"))
                         try
                         {
                             await dashboardPush.PushAdaptiveStateChangedAsync(
@@ -448,7 +508,8 @@ public sealed class AdaptiveObserverWorker(
                         }
                     }
                     using (AdaptiveLiveTelemetry.Source.StartActivity("bar.observations"))
-                        await observations.ProcessPackageAsync(source, observer, live.Context, package, ct);
+                using (PollStageDiagnostics.Time("observations.finalize"))
+                        await observations.ProcessPackageAsync(source, observer, live.Context, package, ct, ReportProgressAsync);
                     // A bar is handed to the paper path only when its persisted projection and sidecars are verified.
                     groupBars.Add((package, IsBarVerifiedForPaper(package.FutureBar.BarSeq, live.UnverifiedSidecars.ContainsKey(package.FutureBar.BarSeq), live.PaperVerifiedCapBeforeBar)));
                 }
@@ -457,6 +518,7 @@ public sealed class AdaptiveObserverWorker(
                 if (groupBars.Count > 0)
                 {
                     using (AdaptiveLiveTelemetry.Source.StartActivity("bar.publish"))
+                using (PollStageDiagnostics.Time("publish"))
                         await PublishBarsAsync(observer, live, groupBars, ct);
                 }
 
@@ -465,11 +527,7 @@ public sealed class AdaptiveObserverWorker(
                 processed=groupEnd;
 
                 // A long catch-up inside one poll still reports its own progress (from this loop, never from a timer).
-                if (processed < live.Pending.Count && Stopwatch.GetElapsedTime(catchUpMark) >= RuntimePersistInterval)
-                {
-                    await persistence.UpdatePartialRuntimeAsync(observer, live.Context.Session.Id, live.Engine.PartialBar, _clock.GetUtcNow(), live.LastProcessedAvailableAt, live.LastProcessedTickId, ct);
-                    catchUpMark = Stopwatch.GetTimestamp();
-                }
+                if (processed < live.Pending.Count) await ReportProgressAsync(ct);
             }
 
             if (processed > 0)

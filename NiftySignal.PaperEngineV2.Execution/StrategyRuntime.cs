@@ -45,7 +45,7 @@ public sealed class StrategyRuntime
         public required decimal EntryPrice; public required decimal EntryFees; public required int FillBarSeq; public DateTimeOffset EntryAt;
         public PositionState State = PositionState.Open;
         public decimal Peak; public decimal Mfe; public decimal Mae; public int MarkGaps;
-        public ExitReason? ExitReason; public DecisionKey? ExitDecision;
+        public ExitReason? ExitReason; public DecisionKey? ExitDecision; public string? ExitDetail;
         public decimal? ExitPrice, ExitFees, Gross, Net;
         public int BarsHeld;
         public required int Remaining; public required decimal EntryFeesRemaining;
@@ -112,7 +112,7 @@ public sealed class StrategyRuntime
     }
 
     public IReadOnlyList<PositionView> Positions() => _positions.Select(p => new PositionView(p.Id, StrategyId, p.Right, p.Token, p.Strike, p.Expiry, p.Quantity, p.State, p.EntryPrice, p.EntryFees, p.ExitPrice, p.ExitFees,
-        p.Gross, p.Net, p.ExitReason, p.Mfe, p.Mae, p.MarkGaps, p.BarsHeld, p.Remaining, p.PartialGross, p.PartialNet, p.PartialTarget, p.PartialState.ToString(), p.EntryAt)).ToArray();
+        p.Gross, p.Net, p.ExitReason, p.Mfe, p.Mae, p.MarkGaps, p.BarsHeld, p.Remaining, p.PartialGross, p.PartialNet, p.PartialTarget, p.PartialState.ToString(), p.EntryAt, p.ExitDetail)).ToArray();
 
     public StrategyStatus Status() => new(
         StrategyId, _config.Identity.Version, _config.Timing, Faulted, _fillsToday, _config.Risk.MaxDailyTrades, _realizedToday, _cash, _riskBreached, _verifiedBars,
@@ -562,7 +562,7 @@ public sealed class StrategyRuntime
             p.Remaining = 0; p.EntryFeesRemaining = 0m;
             _cash += (price * quantity) - fees;
             _realizedToday += legNet;
-            output.Add(new ExitFilled($"{p.Id}:xfill", StrategyId, _config.Identity.Hash, _barSeq, input.Now, p.Id, p.ExitReason!.Value, quantity, price, fees, p.Gross.Value, p.Net.Value, q.AvailableAt, q.SourceTickId, q.BidQty, p.Mfe, p.Mae));
+            output.Add(new ExitFilled($"{p.Id}:xfill", StrategyId, _config.Identity.Hash, _barSeq, input.Now, p.Id, p.ExitReason!.Value, quantity, price, fees, p.Gross.Value, p.Net.Value, q.AvailableAt, q.SourceTickId, q.BidQty, p.Mfe, p.Mae, p.ExitDetail));
         }
     }
 
@@ -711,8 +711,10 @@ public sealed class StrategyRuntime
         if (p.State != PositionState.Open) return;
         var decision = new DecisionKey(input.Now, _decisionTick);
         p.State = PositionState.ExitPending; p.ExitReason = reason; p.ExitDecision = decision;
+        // only the processing-lag limit is named: every other exit is written exactly as before, so earlier journals replay to identical events
+        p.ExitDetail = reason == ExitReason.Protective && input.Safety.Flatten is { } why && why.StartsWith(SafetyState.ProcessingLagPrefix, StringComparison.Ordinal) ? why : null;
         if (p.PartialState is Partial.Armed or Partial.Requested) p.PartialState = Partial.Cancelled;
-        output.Add(new ExitRequested($"{p.Id}:xreq", StrategyId, _config.Identity.Hash, _barSeq, input.Now, p.Id, reason, decision));
+        output.Add(new ExitRequested($"{p.Id}:xreq", StrategyId, _config.Identity.Hash, _barSeq, input.Now, p.Id, reason, decision, p.ExitDetail));
     }
 
     PositionUnresolved Unresolved(Position p, ExecutionInput input, string detail) =>

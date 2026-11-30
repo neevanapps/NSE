@@ -17,6 +17,9 @@ public sealed record ContractAverage(string Token, double? Average, int BarSeq);
 public sealed record SafetyState(string? EntryBlock = null, string? Flatten = null, string? Invalidate = null)
 {
     public static readonly SafetyState Healthy = new();
+
+    /// <summary>A <see cref="Flatten"/> reason that starts with this is the processing-lag limit: the exit it requests carries the reason in the ledger.</summary>
+    public const string ProcessingLagPrefix = "observer processing lag reached";
 }
 
 /// <summary>

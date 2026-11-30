@@ -96,13 +96,15 @@ public sealed record EntryFilled(string EventId, string StrategyId, string Confi
     public override string Kind => "EntryFilled";
 }
 
-public sealed record ExitRequested(string EventId, string StrategyId, string ConfigHash, int BarSeq, DateTimeOffset At, string PositionId, ExitReason Reason, DecisionKey Decision) : PaperEvent(EventId, StrategyId, ConfigHash, BarSeq, At)
+public sealed record ExitRequested(string EventId, string StrategyId, string ConfigHash, int BarSeq, DateTimeOffset At, string PositionId, ExitReason Reason, DecisionKey Decision,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Detail = null) : PaperEvent(EventId, StrategyId, ConfigHash, BarSeq, At)
 {
     public override string Kind => "ExitRequested";
 }
 
 public sealed record ExitFilled(string EventId, string StrategyId, string ConfigHash, int BarSeq, DateTimeOffset At, string PositionId, ExitReason Reason, int Quantity, decimal FillPrice, decimal Fees,
-    decimal GrossPnl, decimal NetPnl, DateTimeOffset QuoteAvailableAt, long QuoteTickId, long DisplayedQuantity, decimal Mfe, decimal Mae) : PaperEvent(EventId, StrategyId, ConfigHash, BarSeq, At)
+    decimal GrossPnl, decimal NetPnl, DateTimeOffset QuoteAvailableAt, long QuoteTickId, long DisplayedQuantity, decimal Mfe, decimal Mae,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Detail = null) : PaperEvent(EventId, StrategyId, ConfigHash, BarSeq, At)
 {
     public override string Kind => "ExitFilled";
 }
@@ -169,7 +171,13 @@ public sealed record LiquidationFailed(string EventId, string StrategyId, string
 public sealed record PositionView(
     string PositionId, string StrategyId, OptionRight Right, string Token, double Strike, DateOnly Expiry, int Quantity, PositionState State, decimal EntryPrice, decimal EntryFees,
     decimal? ExitPrice, decimal? ExitFees, decimal? GrossPnl, decimal? NetPnl, ExitReason? ExitReason, decimal Mfe, decimal Mae, int MarkGaps, int BarsHeld,
-    int RemainingQuantity = 0, decimal PartialGrossPnl = 0m, decimal PartialNetPnl = 0m, decimal? PartialTargetPrice = null, string? PartialStatus = null, DateTimeOffset? EntryAt = null);
+    int RemainingQuantity = 0, decimal PartialGrossPnl = 0m, decimal PartialNetPnl = 0m, decimal? PartialTargetPrice = null, string? PartialStatus = null, DateTimeOffset? EntryAt = null, string? ExitDetail = null);
+
+/// <summary>How an exit reason is shown. Only the processing-lag limit carries a detail, which tells it apart from the other protective exits.</summary>
+public static class ExitLabel
+{
+    public static string Of(ExitReason reason, string? detail) => detail is null ? reason.ToString() : $"{reason} (processing lag)";
+}
 
 public enum ActivationFailureKind { UnsupportedFillQuoteRule, MissingCostSchedule }
 

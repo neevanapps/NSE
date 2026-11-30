@@ -52,7 +52,7 @@ public static class PaperPositionsProjection
             var done = mine.Where(p => p.State == PositionState.Closed).OrderBy(p => p.EntryAt).ToList();
             var gross = done.Sum(p => p.GrossPnl ?? 0m);
             var net = done.Sum(p => p.NetPnl ?? 0m);
-            closed.Add(new ClosedSummaryRow(s.StrategyId, done.Count, done.Count(p => p.NetPnl > 0m), done.Count(p => p.NetPnl < 0m), gross, gross - net, net, done.LastOrDefault()?.ExitReason?.ToString()));
+            closed.Add(new ClosedSummaryRow(s.StrategyId, done.Count, done.Count(p => p.NetPnl > 0m), done.Count(p => p.NetPnl < 0m), gross, gross - net, net, done.LastOrDefault() is { ExitReason: { } last } exit ? ExitLabel.Of(last, exit.ExitDetail) : null));
         }
 
         return new PaperPositionsView(now, notice, stale, snapshot.Status, snapshot.TradeDate, state.Heartbeat, snapshot.EntryBlock, snapshot.Flatten, snapshot.Conditions, current, closed);
@@ -68,7 +68,7 @@ public static class PaperPositionsProjection
             return new CurrentPositionRow(s.StrategyId, idle, s.Faulted, null, s.Pending, null, null, null, "", null, null, null);
         }
 
-        var status = p.State switch { PositionState.Unresolved => "UNRESOLVED (no exit fill)", PositionState.ExitPending => p.ExitReason is { } why ? $"Exit pending ({why})" : "Exit pending", _ => "Open" };
+        var status = p.State switch { PositionState.Unresolved => "UNRESOLVED (no exit fill)", PositionState.ExitPending => p.ExitReason is { } why ? $"Exit pending ({ExitLabel.Of(why, p.ExitDetail)})" : "Exit pending", _ => "Open" };
         if (s.Faulted) status += " · strategy faulted";
         if (stale) status = $"Last reported: {status}";
 

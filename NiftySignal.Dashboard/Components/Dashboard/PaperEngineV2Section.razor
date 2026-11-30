@@ -85,7 +85,7 @@
                 @foreach (var t in View.Trades)
                 {
                     <tr>
-                        <td>@t.StrategyId</td><td>@t.Right.ToString().ToUpperInvariant()</td><td>@t.Token@(t.Strike is { } k ? $" ({k:0})" : "")</td><td>@t.Quantity</td><td>@Ist(t.EntryAt)</td><td>@Px(t.EntryPrice)</td><td>@Ist(t.ExitAt)</td><td>@Px(t.ExitPrice)</td><td>@t.ExitReason</td>
+                        <td>@t.StrategyId</td><td>@t.Right.ToString().ToUpperInvariant()</td><td>@t.Token@(t.Strike is { } k ? $" ({k:0})" : "")</td><td>@t.Quantity</td><td>@Ist(t.EntryAt)</td><td>@Px(t.EntryPrice)</td><td>@Ist(t.ExitAt)</td><td>@Px(t.ExitPrice)</td><td>@NiftySignal.PaperEngineV2.Execution.ExitLabel.Of(t.ExitReason, t.ExitDetail)</td>
                         <td>@Money(t.Gross)</td><td>@Money(t.Charges)</td><td class="@PnlClass(t.Net)">@Money(t.Net)</td><td>@Money(t.Mfe)</td><td>@Money(t.Mae)</td>
                     </tr>
                 }

@@ -26,6 +26,7 @@ public sealed class ExecutionCoordinator(
     static readonly TimeOnly ObserverRequiredFrom = new(9, 20), MarketTo = new(15, 30);
     const int BarBatch = 200;
     static readonly TimeSpan LagLogInterval = TimeSpan.FromMinutes(1);
+    static readonly TimeSpan SlowCycle = TimeSpan.FromSeconds(2), SlowCycleLogInterval = TimeSpan.FromSeconds(10);
 
     readonly ExecutionStore _store = new(db);
     readonly Dictionary<string, QuoteSnapshot> _quotes = new(StringComparer.Ordinal);
@@ -50,7 +51,7 @@ public sealed class ExecutionCoordinator(
     DateTimeOffset? _notLiveSince;
     // Observer progress: option and future ticks read here that its watermark has not passed (oldest first), where that reading began, and how long a completed bar has been waiting for evaluation.
     readonly PriorityQueue<DateTimeOffset, DateTimeOffset> _unprocessed = new();
-    DateTimeOffset? _ticksReadFrom, _barsBehindSince, _lagLoggedAt;
+    DateTimeOffset? _ticksReadFrom, _barsBehindSince, _lagLoggedAt, _slowCycleLoggedAt;
     bool _barsWereCurrent;
     DateTimeOffset _heartbeatAt, _marksAt;
     LiveMarkBoard? _board;
@@ -61,6 +62,7 @@ public sealed class ExecutionCoordinator(
     readonly FailureEpisode _opportunityFailures = new(log, clock, "Opportunity log insert", "The ledger and the simulation are unaffected; the decision is in this log file.");
     int _unassembledBar, _unacceptedBar;
     DateTimeOffset? _progressThrough;
+    DateTimeOffset _observerReadAt;                  // when the Observer state in use was read: the protective processing-lag limit is measured up to here
     int? _observerBar;
 
     public ExecutionSnapshot? Snapshot { get; private set; }
@@ -102,7 +104,11 @@ public sealed class ExecutionCoordinator(
 
         var now = clock.GetUtcNow();
         var today = DateOnly.FromDateTime((now + Ist).DateTime);
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var read = await feed.ReadSessionAsync(today, ct);
+        _observerReadAt = clock.GetUtcNow();
+        var sessionRead = System.Diagnostics.Stopwatch.GetTimestamp();
+        long ticksRead = sessionRead, barsDone = sessionRead;
         if (_day != today) ResetDay(today);
         if (read.Session is not null) { _session = read.Session; lots.Set(read.Session); }
         if (_engine is null) await RebuildAsync(ct);
@@ -125,6 +131,7 @@ public sealed class ExecutionCoordinator(
             // ticks come from the trading database: protective exits keep their quotes even while the Observer database is unreadable
             var readAt = clock.GetUtcNow();
             foreach (var t in await feed.ReadTicksAsync(known, readAt, ct)) Observe(t);
+            ticksRead = barsDone = System.Diagnostics.Stopwatch.GetTimestamp();
             _ticksReadFrom ??= readAt - options.StartupQuoteLookback;       // only once a first read has succeeded
         }
 
@@ -138,6 +145,7 @@ public sealed class ExecutionCoordinator(
         if (_session is { } session)
         {
             if (read.Session is not null) await ProcessBarsAsync(session, observer, ct);
+            barsDone = System.Diagnostics.Stopwatch.GetTimestamp();
             var watched = _engine.WatchedTokens();
             var references = _engine.Statuses().Select(s => s.Pending?.ReferenceToken).OfType<string>().Distinct().ToList();
             var averages = read.Session is null ? [] : await AveragesAsync(session, references, _consumer?.Status.LastBarSeq ?? 0, ct);
@@ -151,8 +159,20 @@ public sealed class ExecutionCoordinator(
         if (safety.EntryBlock is { } blocked && blocked.StartsWith(ProtectionPolicy.ProcessingPrefix, StringComparison.Ordinal) && (_lagLoggedAt is not { } logged || end - logged >= LagLogInterval))
         {
             _lagLoggedAt = end;
-            log?.LogWarning("Paper entries are blocked: {Reason} (processed through {ProcessedThrough}, oldest waiting tick {Waiting}, last completed bar {Bar}). Exits continue.",
-                blocked, observer.ProcessedThroughUtc, _unprocessed.TryPeek(out var first, out _) ? first : null, observer.LastCompletedBarSeq);
+            // the age of the Observer state and the length of this cycle tell a late Observer from a slow cycle of this service
+            log?.LogWarning("Paper entries are blocked: {Reason} (processed through {ProcessedThrough}, oldest waiting tick {Waiting}, last completed bar {Bar}; Observer state read {ReadAge:0} ms ago, cycle running {Cycle:0} ms). Exits continue.",
+                blocked, observer.ProcessedThroughUtc, _unprocessed.TryPeek(out var first, out _) ? first : null, observer.LastCompletedBarSeq,
+                (end - _observerReadAt).TotalMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+
+        var took = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        if (took >= SlowCycle && (_slowCycleLoggedAt is not { } slowAt || end - slowAt >= SlowCycleLogInterval))
+        {
+            _slowCycleLoggedAt = end;
+            log?.LogWarning("Execution diagnostic: slow cycle: {Total:0} ms (Observer state {Session:0} ms, ticks {Ticks:0} ms, bars {Bars:0} ms, step and marks {Step:0} ms), session {SessionId}, processed through {ProcessedThrough}, last completed bar {Bar}.",
+                took.TotalMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(started, sessionRead).TotalMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(sessionRead, ticksRead).TotalMilliseconds,
+                System.Diagnostics.Stopwatch.GetElapsedTime(ticksRead, barsDone).TotalMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(barsDone).TotalMilliseconds,
+                _session?.SessionId, observer.ProcessedThroughUtc, observer.LastCompletedBarSeq);
         }
 
         var conditions = Describe(observer, safety, end);
@@ -220,7 +240,7 @@ public sealed class ExecutionCoordinator(
 
         return ProtectionPolicy.Evaluate(new ProtectionContext(
             now, TimeOnly.FromDateTime((now + Ist).DateTime), observer, _engine?.HeldTokens.Count > 0, _notLiveSince is { } since ? now - since : TimeSpan.Zero, _marketDataAt, _reconciled, _frameProblem,
-            _unprocessed.TryPeek(out var oldest, out _) ? oldest : null, _ticksReadFrom, overdue), options);
+            _unprocessed.TryPeek(out var oldest, out _) ? oldest : null, _ticksReadFrom, overdue, _observerReadAt, _barsBehindSince), options);
     }
 
     void Observe(FeedTick t)
@@ -429,12 +449,15 @@ public sealed class ExecutionCoordinator(
         var positions = all.Where(p => p.State is PositionState.Open or PositionState.ExitPending).ToList();
         var ist = (now + Ist).DateTime;
         var time = TimeOnly.FromDateTime(ist);
-        var marketHours = ist.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && time >= ObserverRequiredFrom && time < MarketTo;
+        var marketDay = ist.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday);
+        var marketHours = marketDay && time >= ObserverRequiredFrom && time < MarketTo;
 
         if (!_reconciled) conditions["reconciliation"] = $"reconciliation failed: {_reconcileDetail}. Entries are blocked; exits continue";
         if (safety.Flatten is { } why && positions.Count > 0) conditions["protection"] = $"protective flatten ({why}): {positions.Count} position(s) outstanding";
         if (marketHours && (observer.ReadFailed || !observer.SessionExists || observer.Status != AdaptiveRuntimeStatus.Live || observer.HeartbeatUtc is not { } beat || now - beat > options.ObserverHeartbeatStale))
             conditions["observer"] = $"Observer unavailable, entries blocked: {safety.EntryBlock}";
+        if (marketDay && safety.Flatten is { } lag && lag.StartsWith(SafetyState.ProcessingLagPrefix, StringComparison.Ordinal))
+            conditions["processing-lag"] = $"{lag}: entries are blocked and the exit of every open position is requested";
         if (_frameProblem is { } frame) conditions["frames"] = frame;
         foreach (var key in _exitSince.Keys.Where(k => positions.All(p => p.PositionId != k)).ToArray()) _exitSince.Remove(key);
         foreach (var p in positions.Where(p => p.State == PositionState.ExitPending && p.ExitReason is ExitReason.Protective or ExitReason.Terminal or ExitReason.RiskLiquidation))

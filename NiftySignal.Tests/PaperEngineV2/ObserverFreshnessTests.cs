@@ -73,13 +73,13 @@ public class ObserverFreshnessCoordinatorTests
     public static TheoryData<string> Avg5 => ["TOTAL_ACTIVITY_5_10_AVG5", "TOTAL_VOTE_5_OF_6_AVG5"];
     public static TheoryData<string> Immediate => ["TOTAL_ACTIVITY_5_10", "TOTAL_VOTE_5_OF_6"];
 
-    static CompiledStrategy Shipped(string id) => ExecutionSetup.Load(new ExecutionServiceOptions
+    internal static CompiledStrategy Shipped(string id) => ExecutionSetup.Load(new ExecutionServiceOptions
     {
         Enabled = true, StrategyDirectory = "paper-engine-v2-strategies/execution-service", CostScheduleVersion = "npt1-frozen-fees-v1", BrokeragePerOrder = 0m,
     }, AppContext.BaseDirectory).Strategies.Single(s => s.Config.Identity.StrategyId == id);
 
     /// <summary>A frame carrying the metrics the shipped entry rules read: <paramref name="direction"/> +1 satisfies buyCall, -1 buyPut, 0 neither.</summary>
-    static MarketStateFrame Frame(int seq, int direction)
+    internal static MarketStateFrame Frame(int seq, int direction)
     {
         var metrics = new List<MetricValue>
         {
@@ -95,7 +95,7 @@ public class ObserverFreshnessCoordinatorTests
     }
 
     /// <summary>One strategy on its own rig. The Observer is "current" unless a step says it makes no progress.</summary>
-    sealed class Run(Rig rig, ExecutionCoordinator coordinator, ServiceAlerts alerts) : IAsyncDisposable
+    internal sealed class Run(Rig rig, ExecutionCoordinator coordinator, ServiceAlerts alerts) : IAsyncDisposable
     {
         long _futureId = 900_000, _vixId = 800_000;
 

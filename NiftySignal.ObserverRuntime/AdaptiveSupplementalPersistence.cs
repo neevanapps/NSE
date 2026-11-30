@@ -287,6 +287,7 @@ public sealed class AdaptiveSupplementalPersistence(ILogger<AdaptiveSupplemental
     /// </summary>
     public async Task<SupplementalOutcome> PersistOrVerifyStrikesAsync(AdaptiveObserverDbContext db, long sessionId, AdaptiveCompletedBarPackage package, CancellationToken ct)
     {
+        using var stage = PollStageDiagnostics.Time("sidecars.per-strike");
         if (package.OptionStrikes is not { Count: > 0 } strikes)
         {
             return SupplementalOutcome.Skipped;
@@ -373,6 +374,7 @@ public sealed class AdaptiveSupplementalPersistence(ILogger<AdaptiveSupplemental
     /// </summary>
     public async Task<SupplementalOutcome> PersistOrVerifyCloseAtmAsync(AdaptiveObserverDbContext db, long sessionId, AdaptiveCompletedBarPackage package, CancellationToken ct)
     {
+        using var stage = PollStageDiagnostics.Time("sidecars.close-atm");
         if (package.CloseAtm is not { } atm)
         {
             return SupplementalOutcome.Skipped;

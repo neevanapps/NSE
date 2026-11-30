@@ -20,6 +20,8 @@ public sealed record ExecutionServiceOptions
     /// <summary>After this IST time a position that is still open is reported Unresolved.</summary>
     public TimeOnly UnresolvedAfter { get; init; } = new(15, 25);
     public TimeSpan MaxProcessingLag { get; init; } = TimeSpan.FromSeconds(5);
+    /// <summary>Observer processing lag at which the exit of every open position is requested and pending entries are consumed (<c>ProtectiveProcessingLagSeconds</c>).</summary>
+    public TimeSpan ProtectiveProcessingLag { get; init; } = TimeSpan.FromSeconds(30);
     public int FramesToClearGap { get; init; } = 3;
     /// <summary>An Observer heartbeat older than this blocks entries (approved starting value).</summary>
     public TimeSpan ObserverHeartbeatStale { get; init; } = TimeSpan.FromSeconds(30);
@@ -53,6 +55,7 @@ public sealed record ExecutionServiceOptions
         errors.AddRange(Times.Validate().Select(e => "Execution:Times " + e));
         Check(UnresolvedAfter > Times.LiquidationDeadline, "UnresolvedAfter must be later than the liquidation deadline");
         Check(MaxProcessingLag > TimeSpan.Zero, "MaxProcessingLagSeconds must be positive");
+        Check(ProtectiveProcessingLag > MaxProcessingLag && ProtectiveProcessingLag <= TimeSpan.FromMinutes(5), "ProtectiveProcessingLagSeconds must be above MaxProcessingLagSeconds and at most 300");
         Check(FramesToClearGap >= 1, "FramesToClearGap must be >= 1");
         Check(ObserverHeartbeatStale >= TimeSpan.FromSeconds(5) && ObserverHeartbeatStale <= TimeSpan.FromMinutes(5), "ObserverHeartbeatStaleSeconds must be in [5, 300]");
         Check(FlattenGrace >= TimeSpan.Zero && FlattenGrace <= TimeSpan.FromMinutes(5), "FlattenGraceSeconds must be in [0, 300]");
@@ -84,6 +87,7 @@ public sealed record ExecutionServiceOptions
             Times = new SessionTimes(Time("EntryCutoff", SessionTimes.Default.EntryCutoff), Time("LiquidationStart", SessionTimes.Default.LiquidationStart), Time("LiquidationDeadline", SessionTimes.Default.LiquidationDeadline)),
             UnresolvedAfter = Time("UnresolvedAfter", d.UnresolvedAfter),
             MaxProcessingLag = Seconds("MaxProcessingLagSeconds", d.MaxProcessingLag),
+            ProtectiveProcessingLag = Seconds("ProtectiveProcessingLagSeconds", d.ProtectiveProcessingLag),
             FramesToClearGap = Value("FramesToClearGap", d.FramesToClearGap, Int),
             ObserverHeartbeatStale = Seconds("ObserverHeartbeatStaleSeconds", d.ObserverHeartbeatStale),
             FlattenGrace = Seconds("FlattenGraceSeconds", d.FlattenGrace),
