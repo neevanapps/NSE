@@ -257,7 +257,8 @@ public sealed class ExecutionCoordinator(
 
         _board?.Observe(t.Token, in tick);
         if (_quotes.TryGetValue(t.Token, out var q) && (tick.AvailableAt < q.AvailableAt || (tick.AvailableAt == q.AvailableAt && tick.Id <= q.SourceTickId))) return;
-        _quotes[t.Token] = new QuoteSnapshot(t.Token, tick.Bid, tick.Ask, tick.BidQty, tick.AskQty, tick.AvailableAt, tick.Id);
+        _quotes[t.Token] = new QuoteSnapshot(t.Token, tick.Bid, tick.Ask, tick.BidQty, tick.AskQty, tick.AvailableAt, tick.Id,
+            tick.Last > 0d && double.IsFinite(tick.Last) ? tick.Last : null);
     }
 
     IReadOnlyList<QuoteSnapshot> QuotesOf(IEnumerable<string> tokens) =>
@@ -311,8 +312,9 @@ public sealed class ExecutionCoordinator(
                 continue;
             }
 
-            // the references include the basket centre so that an intent created by this very bar has its contract average
-            var centre = accepted.Frame.Basket.Slots.Where(s => s.Offset == 0 && s.Token is not null).Select(s => s.Token!);
+            // the references include the basket centre so that an intent created by this very bar has its contract average; a captured-average strategy may select any basket contract
+            var wholeBasket = strategies.Any(s => s.Config.Avg5Rule == Avg5Rule.LtpBelowCapturedAverage);
+            var centre = accepted.Frame.Basket.Slots.Where(s => (wholeBasket || s.Offset == 0) && s.Token is not null).Select(s => s.Token!);
             var references = _engine!.Statuses().Select(s => s.Pending?.ReferenceToken).OfType<string>().Concat(centre).Distinct().ToList();
             var tokens = _engine.WatchedTokens().Concat(accepted.Frame.Basket.Slots.Select(s => s.Token).OfType<string>());
             var averages = await AveragesAsync(session, references, accepted.Frame.Identity.BarSeq, ct);

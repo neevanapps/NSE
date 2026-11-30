@@ -46,7 +46,9 @@ public sealed record BasketSlot(int Offset, double? Strike, bool IsCall, string?
 public sealed record BasketIdentity(DateOnly Expiry, double Centre, double? Step, IReadOnlyList<BasketSlot> Slots, IReadOnlyList<string> Problems);
 
 /// <summary>A two-sided top-of-book quote of a basket contract as available at the bar's end boundary. <see cref="AvailableAt"/> never exceeds the frame's <c>BarEndAvailableAt</c>.</summary>
-public sealed record QuoteSnapshot(string Token, double Bid, double Ask, long BidQty, long AskQty, DateTimeOffset AvailableAt, long SourceTickId);
+public sealed record QuoteSnapshot(string Token, double Bid, double Ask, long BidQty, long AskQty, DateTimeOffset AvailableAt, long SourceTickId,
+    // the last traded price of the same tick; set on live execution quotes only (never part of a frame), null = not observed
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] double? Last = null);
 
 /// <summary>A basket contract whose quote was missing or unusable (never replaced by another contract or an older value).</summary>
 public sealed record QuoteIssue(string Token, string Reason);

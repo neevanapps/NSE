@@ -126,7 +126,9 @@ public sealed record StrategyFaulted(string EventId, string StrategyId, string C
 }
 
 /// <summary>A directional entry intent: created by a signal, consumed by exactly one entry fill or cancelled. <see cref="ReferenceToken"/> is the frozen Avg5 reference contract (null for immediate entry).</summary>
-public sealed record EntryIntentCreated(string EventId, string StrategyId, string ConfigHash, int BarSeq, DateTimeOffset At, string IntentId, OptionRight Right, string? ReferenceToken, bool AwaitingFlat) : PaperEvent(EventId, StrategyId, ConfigHash, BarSeq, At)
+public sealed record EntryIntentCreated(string EventId, string StrategyId, string ConfigHash, int BarSeq, DateTimeOffset At, string IntentId, OptionRight Right, string? ReferenceToken, bool AwaitingFlat,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] double? CapturedAverage = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ValidUntil = null) : PaperEvent(EventId, StrategyId, ConfigHash, BarSeq, At)
 {
     public override string Kind => "EntryIntentCreated";
 }
@@ -137,7 +139,8 @@ public sealed record EntryIntentCancelled(string EventId, string StrategyId, str
 }
 
 /// <summary>The evidence of an Avg5 entry: the signal instant, the reference contract, its live mid and its average at the fill.</summary>
-public sealed record Avg5EntryEvidence(string EventId, string StrategyId, string ConfigHash, int BarSeq, DateTimeOffset At, string PositionId, DateTimeOffset SignalAt, string ReferenceToken, double ReferenceMid, double Average, int AverageBarSeq, string ExecutionToken, double EntryDelaySeconds) : PaperEvent(EventId, StrategyId, ConfigHash, BarSeq, At)
+public sealed record Avg5EntryEvidence(string EventId, string StrategyId, string ConfigHash, int BarSeq, DateTimeOffset At, string PositionId, DateTimeOffset SignalAt, string ReferenceToken, double ReferenceMid, double Average, int AverageBarSeq, string ExecutionToken, double EntryDelaySeconds,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] double? ReferenceLtp = null) : PaperEvent(EventId, StrategyId, ConfigHash, BarSeq, At)
 {
     public override string Kind => "Avg5EntryEvidence";
 }

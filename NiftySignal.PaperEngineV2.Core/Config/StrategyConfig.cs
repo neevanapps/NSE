@@ -34,6 +34,13 @@ public enum OnOppositeEntrySignal { Exit, ExitThenEnterOpposite }
 /// <summary><c>Immediate</c>: the order is placed when the signal triggers. <c>Avg5Pullback</c>: the signal creates a pending intent that waits until the frozen reference contract's live mid is strictly below its latest completed 5-bar average.</summary>
 public enum EntryTiming { Immediate, Avg5Pullback }
 
+/// <summary>
+/// What an <see cref="EntryTiming.Avg5Pullback"/> intent waits for. <c>LiveMidBelowCurrentAverage</c> (the default): the centre-strike reference contract's live mid below its latest average; the intent has no time limit.
+/// <c>LtpBelowCapturedAverage</c>: the contract is selected at the signal, its average is captured then and never moves, and its last traded price must be strictly below it; the intent is valid for
+/// <c>execution.entryOrderLifetimeMs</c> from the signal.
+/// </summary>
+public enum Avg5Rule { LiveMidBelowCurrentAverage, LtpBelowCapturedAverage }
+
 /// <summary>Profit target (percent appreciation of the option premium) of the listed calendar-day DTE values, below / at-or-above the VIX threshold.</summary>
 public sealed record PartialTargetBucket(IReadOnlyList<int> Dte, double BelowVixPercent, double AtOrAboveVixPercent);
 
@@ -84,7 +91,8 @@ public sealed record StrategyConfig(
     StrategyIdentity Identity, bool Enabled, string SourceModel,
     GroupSpec? BuyCall, GroupSpec? BuyPut, GroupSpec? ExitConditions, OnOppositeEntrySignal OnOppositeEntrySignal,
     EntryFilters Filters, PremiumRange Premium, ExecutionPolicy Execution, int Lots, double VirtualCapital, int MaxConcurrent, RiskPolicy Risk,
-    OptionalExits Exits, string FeeSchedule, string CanonicalJson, string? ExitMechanism = null, EntryTiming Timing = EntryTiming.Immediate, PartialProfitPolicy? PartialProfit = null);
+    OptionalExits Exits, string FeeSchedule, string CanonicalJson, string? ExitMechanism = null, EntryTiming Timing = EntryTiming.Immediate, PartialProfitPolicy? PartialProfit = null,
+    Avg5Rule Avg5Rule = Avg5Rule.LiveMidBelowCurrentAverage);
 
 /// <summary>One problem found while validating a configuration document. <see cref="Path"/> is a JSON-pointer-like location.</summary>
 public sealed record ConfigError(string Code, string Path, string Message)

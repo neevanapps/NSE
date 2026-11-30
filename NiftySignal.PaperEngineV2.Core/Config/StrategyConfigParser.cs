@@ -139,7 +139,7 @@ public static partial class StrategyConfigParser
 
     static StrategyConfig? ReadRoot(JsonElement root, string canonical, List<ConfigError> errors)
     {
-        var o = Obj.Open(root, "$", errors, "schema", "strategyId", "version", "enabled", "sourceModel", "entry", "exit", "filters", "instrument", "execution", "quantity", "capital", "position", "risk", "exits", "fees", "entryTiming", "partialProfit");
+        var o = Obj.Open(root, "$", errors, "schema", "strategyId", "version", "enabled", "sourceModel", "entry", "exit", "filters", "instrument", "execution", "quantity", "capital", "position", "risk", "exits", "fees", "entryTiming", "avg5Rule", "partialProfit");
         if (o is null) return null;
 
         var schema = o.Str("schema");
@@ -312,6 +312,14 @@ public static partial class StrategyConfigParser
             else if (t is not null && t != "Immediate") o.Error("Value", "entryTiming", "must be 'Immediate' or 'Avg5Pullback'");
         }
 
+        var avg5Rule = Avg5Rule.LiveMidBelowCurrentAverage;
+        if (o.Has("avg5Rule"))
+        {
+            var r = o.Str("avg5Rule");
+            if (r == "LtpBelowCapturedAverage" && timing == EntryTiming.Avg5Pullback) avg5Rule = Avg5Rule.LtpBelowCapturedAverage;
+            else if (r is not null) o.Error("Value", "avg5Rule", "only 'LtpBelowCapturedAverage' is accepted, and only with entryTiming 'Avg5Pullback'");
+        }
+
         var partial = o.Has("partialProfit") ? ReadPartialProfit(o, errors) : null;
 
         var fee = o.Child("fees", true, "schedule")?.Str("schedule");
@@ -323,7 +331,7 @@ public static partial class StrategyConfigParser
             return null;
 
         return new StrategyConfig(new StrategyIdentity(id, ver, CanonicalJson.Sha256Hex(canonical)), en, MetricRegistry.SourceModel, buyCall, buyPut, exitConditions, onOpposite,
-            filters, premium, execution, lo, cap, mc, risk, exits, fee, canonical, exitMechanism, timing, partial);
+            filters, premium, execution, lo, cap, mc, risk, exits, fee, canonical, exitMechanism, timing, partial, avg5Rule);
     }
 
     /// <summary><c>partialProfit</c>. A disabled section yields no policy. Overlapping DTE values, empty buckets and out-of-range numbers are refused: no unapproved target is ever assigned.</summary>

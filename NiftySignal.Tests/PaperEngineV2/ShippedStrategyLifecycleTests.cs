@@ -8,7 +8,7 @@ using static NiftySignal.Tests.PaperEngineV2.FrameFixtures;
 namespace NiftySignal.Tests.PaperEngineV2;
 
 /// <summary>
-/// Partial exit, entry cut-off and terminal liquidation of the four enabled strategies, loaded unchanged from the shipped execution-service files (the replay of 2026-11-23 did not reach these paths).
+/// Partial exit, entry cut-off and terminal liquidation of the six enabled strategies, loaded unchanged from the shipped execution-service files (the replay of 2026-11-23 did not reach these paths).
 /// Frames and quotes are synthetic: this proves the shipped rules, not behaviour on recorded market data.
 /// </summary>
 public class ShippedStrategyLifecycleTests
@@ -18,7 +18,7 @@ public class ShippedStrategyLifecycleTests
         "opt.total.price.dir:raw", "opt.total.enriched.dir:raw", "opt.total.oi.dir:raw", "opt.total.microdev_inv.dir:raw", "opt.total.ofi.dir:raw", "opt.total.activity.dir:raw",
     ];
 
-    public static TheoryData<string> Enabled => new() { "TOTAL_ACTIVITY_5_10", "TOTAL_ACTIVITY_5_10_AVG5", "TOTAL_VOTE_5_OF_6", "TOTAL_VOTE_5_OF_6_AVG5" };
+    public static TheoryData<string> Enabled => new() { "TOTAL_ACTIVITY_5_10", "TOTAL_ACTIVITY_5_10_AVG5", "TOTAL_VOTE_5_OF_6", "TOTAL_VOTE_5_OF_6_AVG5", PriceFlowDeltaStrategyTests.Now, PriceFlowDeltaStrategyTests.Avg };
 
     static CompiledStrategy Shipped(string id)
     {
@@ -32,11 +32,13 @@ public class ShippedStrategyLifecycleTests
     sealed class Session
     {
         public PaperEngine Engine { get; }
+        readonly bool _captures;
         MarketStateFrame? _previous;
 
         /// <summary>Twenty-five flat verified bars first: the shipped files require twenty completed bars.</summary>
         public Session(string id)
         {
+            _captures = id == PriceFlowDeltaStrategyTests.Avg;
             Engine = ExecFixtures.Engine([Shipped(id)]);
             for (var seq = 1; seq <= 25; seq++) Bar(seq, 0);
             Assert.Empty(Of<EntryIntentCreated>());
@@ -51,9 +53,12 @@ public class ShippedStrategyLifecycleTests
             metrics.Add(new MetricValue(H("opt.total.coverage_full"), SummaryWindowId.W5, 1));
             metrics.Add(new MetricValue(H("opt.total.coverage_full"), SummaryWindowId.W10, 1));
             metrics.Add(new MetricValue(H("vix.fresh"), SummaryWindowId.W5, 1));
+            metrics.AddRange(PriceFlowDeltaStrategyTests.Signals.Select(s => new MetricValue(H(s.Metric), s.Window, direction)));
+            metrics.Add(new MetricValue(H("fut.coverage_full"), SummaryWindowId.W5, 1));
+            metrics.Add(new MetricValue(H("fut.coverage_full"), SummaryWindowId.W10, 1));
             var quotes = ExecFixtures.Default.Select(q => new QuoteSnapshot(q.Token, q.Bid, q.Ask, q.Qty, q.Qty, end.AddMilliseconds(-q.AgeMs), 5_000 + seq)).ToList();
             var frame = MarketStateFrame.Create(Identity(1, seq, end), BasketId(), metrics, quotes, [], new VixAvailability(end.AddSeconds(-2), 2, "Fresh"));
-            Engine.Step(ExecutionInput.FromFrame(frame, _previous, ExecFixtures.Allowed) with { Safety = SafetyState.Healthy, Averages = [] });
+            Engine.Step(ExecutionInput.FromFrame(frame, _previous, ExecFixtures.Allowed) with { Safety = SafetyState.Healthy, Averages = _captures ? [.. ExecFixtures.Default.Select(q => new ContractAverage(q.Token, 500, seq))] : [] });
             _previous = frame;
         }
 
@@ -61,7 +66,7 @@ public class ShippedStrategyLifecycleTests
         public void Tick(int bar, double seconds, int signalBar = 0, params ExecFixtures.Q[] quotes)
         {
             var now = End(bar).AddSeconds(seconds);
-            var snapshots = quotes.Select((q, i) => new QuoteSnapshot(q.Token, q.Bid, q.Ask, q.Qty, q.Qty, now.AddMilliseconds(-q.AgeMs), 9_000 + i)).ToList();
+            var snapshots = quotes.Select((q, i) => new QuoteSnapshot(q.Token, q.Bid, q.Ask, q.Qty, q.Qty, now.AddMilliseconds(-q.AgeMs), 9_000 + i, (q.Bid + q.Ask) / 2d)).ToList();
             ContractAverage[] averages = signalBar == 0 ? [] : [.. ExecFixtures.Default.Select(q => new ContractAverage(q.Token, 500, signalBar))];
             Engine.Step(new ExecutionInput(now, Day, 1, snapshots, new VixReading(14, now.AddSeconds(-1)), averages, SafetyState.Healthy));
         }

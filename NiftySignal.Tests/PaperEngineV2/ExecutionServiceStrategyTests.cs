@@ -10,6 +10,8 @@ public class ExecutionServiceStrategyTests
 {
     static readonly string[] Enabled = ["TOTAL_ACTIVITY_5_10", "TOTAL_ACTIVITY_5_10_AVG5", "TOTAL_VOTE_5_OF_6", "TOTAL_VOTE_5_OF_6_AVG5"];
 
+    static readonly string[] AllEnabled = ["PRICE_FLOW_DELTA_5_10", "PRICE_FLOW_DELTA_5_10_AVG5", .. Enabled];
+
     static string Root()
     {
         var d = new DirectoryInfo(AppContext.BaseDirectory);
@@ -30,14 +32,14 @@ public class ExecutionServiceStrategyTests
     static StrategyConfig[] All() => Directory.GetFiles(Path.Combine(Root(), "execution-service"), "*.json").Select(f => Load(Path.GetFileNameWithoutExtension(f))).ToArray();
 
     [Fact]
-    public void ExactlyFourStrategiesAreEnabled_AndTheFourOfSixVoteIsPreservedButDisabled()
+    public void ExactlySixStrategiesAreEnabled_AndTheFourOfSixVoteIsPreservedButDisabled()
     {
         var all = All();
-        Assert.Equal(Enabled, all.Where(c => c.Enabled).Select(c => c.Identity.StrategyId).Order(StringComparer.Ordinal));
+        Assert.Equal(AllEnabled, all.Where(c => c.Enabled).Select(c => c.Identity.StrategyId).Order(StringComparer.Ordinal));
         Assert.False(all.Single(c => c.Identity.StrategyId == "TOTAL_VOTE_4_OF_6").Enabled);
         var engine = new PaperEngine(all.Select(CompiledStrategy.Compile), ExecFixtures.Options());
         Assert.Empty(engine.ActivationFailures);
-        Assert.Equal(Enabled, engine.Runtimes.Select(r => r.StrategyId));
+        Assert.Equal(AllEnabled, engine.Runtimes.Select(r => r.StrategyId));
     }
 
     [Fact]

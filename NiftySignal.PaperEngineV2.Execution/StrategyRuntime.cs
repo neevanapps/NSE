@@ -26,6 +26,8 @@ public sealed class StrategyRuntime
         public required string Id; public required OptionRight Right; public required DateTimeOffset SignalAt; public string? ReferenceToken;
         public int Orders;
         public DateTimeOffset? RetryAfter;
+        // LtpBelowCapturedAverage only (all null otherwise): the contract selected at the signal, its average captured then, and the end of the intent's validity
+        public BasketSlot? Slot; public double? CapturedAverage; public int CapturedBarSeq; public DateTimeOffset? ValidUntil;
         public readonly HashSet<RejectionReason> Reported = [];
     }
 
@@ -213,6 +215,7 @@ public sealed class StrategyRuntime
         else if (_entryBlock is { } block) SuspendEntries(input, output, $"entries blocked before the fill ({block})");
         else if (frame is not null && !_barAllowsEntries) SuspendEntries(input, output, $"entries blocked before the fill ({_barBlock})");
         FillPendingEntry(input, output);
+        if (_waiting is { ValidUntil: { } until } && input.Now > until) CancelWaiting(input, output, "the intent validity elapsed without a fill");
 
         if (istTime >= times.LiquidationDeadline)
             foreach (var p in _positions.Where(p => p.State is PositionState.Open or PositionState.ExitPending && !p.LiquidationReported))
@@ -319,15 +322,30 @@ public sealed class StrategyRuntime
         if (_waiting is not null || _pending is not null) return;
         if (!SignalGates(right, input, istTime, output)) return;
         string? reference = null;
-        if (_config.Timing == EntryTiming.Avg5Pullback)
+        BasketSlot? slot = null; double? captured = null; DateTimeOffset? validUntil = null;
+        if (CapturesAverage)
+        {
+            // the contract is the ordinary selection at the signal; its completed-bar average is captured now and never moves
+            var selection = Select(right, input);
+            if (selection.Best is not { } pick) { Reject(input, output, right, null, selection.Reason, selection.Why); return; }
+            reference = pick.Quote.Token; slot = pick.Slot;
+            captured = input.Averages.FirstOrDefault(x => x.Token == reference && x.BarSeq == _barSeq)?.Average;
+            if (captured is not { } value || !double.IsFinite(value) || value <= 0d) { Reject(input, output, right, null, RejectionReason.Avg5NotMet, $"Avg5 is unavailable for the selected contract {reference} at the signal bar"); return; }
+            validUntil = input.Now.AddMilliseconds(_config.Execution.EntryOrderLifetimeMs);
+        }
+        else if (_config.Timing == EntryTiming.Avg5Pullback)
         {
             // the Option Price Averages grid's selection: the exact contract of this side at the bar's centre strike, frozen for the life of the intent
             reference = _basket?.Slots.FirstOrDefault(s => s.Offset == 0 && s.IsCall == (right == OptionRight.Call))?.Token;
             if (reference is null) { Reject(input, output, right, null, RejectionReason.InvalidInstrument, "no reference contract is resolved at the centre strike"); return; }
         }
 
-        _waiting = new Waiting { Id = $"{_prefix}:{input.SessionId}:{_barSeq}:{right}", Right = right, SignalAt = input.Now, ReferenceToken = reference };
-        output.Add(new EntryIntentCreated($"{_waiting.Id}:intent", StrategyId, _config.Identity.Hash, _barSeq, input.Now, _waiting.Id, right, reference, awaitingFlat));
+        _waiting = new Waiting
+        {
+            Id = $"{_prefix}:{input.SessionId}:{_barSeq}:{right}", Right = right, SignalAt = input.Now, ReferenceToken = reference,
+            Slot = slot, CapturedAverage = captured, CapturedBarSeq = _barSeq, ValidUntil = validUntil,
+        };
+        output.Add(new EntryIntentCreated($"{_waiting.Id}:intent", StrategyId, _config.Identity.Hash, _barSeq, input.Now, _waiting.Id, right, reference, awaitingFlat, captured, validUntil));
     }
 
     void CancelWaiting(ExecutionInput input, List<PaperEvent> output, string why)
@@ -360,6 +378,8 @@ public sealed class StrategyRuntime
         CancelWaiting(input, output, detail);
     }
 
+    bool CapturesAverage => _config.Avg5Rule == Avg5Rule.LtpBelowCapturedAverage;
+
     /// <summary>The Avg5 condition: the frozen reference contract's fresh, coherent live mid is STRICTLY below that same contract's average ending at the latest completed bar.</summary>
     bool Avg5Met(string token, ExecutionInput input, out double mid, out double average)
     {
@@ -369,6 +389,34 @@ public sealed class StrategyRuntime
         if (a?.Average is not { } v || !double.IsFinite(v) || v <= 0d) return false;          // unavailable or stale: wait
         mid = (q.Bid + q.Ask) / 2d; average = v;
         return mid < average;
+    }
+
+    /// <summary>The captured-average condition: the selected contract's last traded price, from a fresh coherent quote, is STRICTLY below the average captured at the signal. <paramref name="ltp"/> 0 = unobserved.</summary>
+    bool LtpBelowCaptured(Waiting w, ExecutionInput input, out double ltp)
+    {
+        ltp = 0d;
+        if (QuoteOf(w.ReferenceToken!) is not { } q || !Fresh(q, input.Now) || q.Bid <= 0d || q.Ask < q.Bid) return false;
+        if (q.Last is not { } last || !double.IsFinite(last) || last <= 0d) return false;
+        ltp = last;
+        return last < w.CapturedAverage!.Value;
+    }
+
+    /// <summary>Places the order of a captured-average intent on its own contract (never another strike) once the price condition and the ordinary quote, premium and spread gates hold.</summary>
+    void AdvanceCaptured(Waiting w, ExecutionInput input, List<PaperEvent> output)
+    {
+        var average = w.CapturedAverage!.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        if (!LtpBelowCaptured(w, input, out var ltp))
+        {
+            WaitReason = ltp > 0d ? $"Avg5 price condition not satisfied: the last traded price of {w.ReferenceToken} is not below the captured Avg5 {average}"
+                : $"Avg5 waiting: no fresh coherent quote with a last traded price for {w.ReferenceToken}";
+            return;
+        }
+
+        var q = QuoteOf(w.ReferenceToken!)!;
+        if (w.RetryAfter is { } after && q.AvailableAt <= after) { WaitReason = "Avg5 met; waiting for a quote newer than the ended order"; return; }
+        if (q.Ask < _config.Premium.Min || q.Ask > _config.Premium.Max) { WaitReason = $"Avg5 met; the ask of {w.ReferenceToken} is outside [{_config.Premium.Min}, {_config.Premium.Max}]"; return; }
+        if (!SpreadOk(q, _config.Execution)) { WaitReason = $"Avg5 met; the spread of {w.ReferenceToken} exceeds the configured limit"; return; }
+        Place((q, w.Slot!), w.Right, input, output, w);
     }
 
     void AdvanceWaiting(ExecutionInput input, TimeOnly istTime, List<PaperEvent> output)
@@ -386,7 +434,8 @@ public sealed class StrategyRuntime
             return;
         }
 
-        if (_config.Timing == EntryTiming.Avg5Pullback)
+        if (CapturesAverage) AdvanceCaptured(w, input, output);
+        else if (_config.Timing == EntryTiming.Avg5Pullback)
         {
             var mid = 0d; var average = 0d;
             if (w.ReferenceToken is null || !Avg5Met(w.ReferenceToken, input, out mid, out average))
@@ -637,7 +686,13 @@ public sealed class StrategyRuntime
             if (cost > _cash) { DropOrder(input, output, RejectionReason.InsufficientCapital, $"cost {cost:0.00} exceeds available capital {_cash:0.00}", keepIntent: true); return; }
             var mid = 0d; var average = 0d;
             var reference = it.Parent?.ReferenceToken;
-            if (reference is not null && !Avg5Met(reference, input, out mid, out average)) { DropOrder(input, output, RejectionReason.Avg5NotMet, "the reference contract's live mid is no longer below its average, or either is unavailable", keepIntent: true); return; }
+            double? ltp = null;
+            if (it.Parent is { CapturedAverage: { } captured } intent)
+            {
+                if (!LtpBelowCaptured(intent, input, out var last)) { DropOrder(input, output, RejectionReason.Avg5NotMet, "the contract's last traded price is no longer below the captured Avg5, or is unavailable", keepIntent: true); return; }
+                ltp = last; mid = (q.Bid + q.Ask) / 2d; average = captured;
+            }
+            else if (reference is not null && !Avg5Met(reference, input, out mid, out average)) { DropOrder(input, output, RejectionReason.Avg5NotMet, "the reference contract's live mid is no longer below its average, or either is unavailable", keepIntent: true); return; }
             _cash -= cost; _fillsToday++;
             var pos = new Position
             {
@@ -648,7 +703,7 @@ public sealed class StrategyRuntime
             _pending = null;
             output.Add(new EntryFilled($"{it.Id}:filled", StrategyId, _config.Identity.Hash, _barSeq, input.Now, it.Id, pos.Id, it.Right, it.Token, it.Quantity, price, fees, q.AvailableAt, q.SourceTickId, q.AskQty));
             if (reference is not null)
-                output.Add(new Avg5EntryEvidence($"{it.Id}:avg5", StrategyId, _config.Identity.Hash, _barSeq, input.Now, pos.Id, it.Parent!.SignalAt, reference, mid, average, _barSeq, it.Token, (input.Now - it.Parent.SignalAt).TotalSeconds));
+                output.Add(new Avg5EntryEvidence($"{it.Id}:avg5", StrategyId, _config.Identity.Hash, _barSeq, input.Now, pos.Id, it.Parent!.SignalAt, reference, mid, average, ltp is null ? _barSeq : it.Parent.CapturedBarSeq, it.Token, (input.Now - it.Parent.SignalAt).TotalSeconds, ltp));
             AssignPartialTarget(pos, it.LotSize, input, output);
             return;
         }
@@ -798,11 +853,13 @@ public sealed class StrategyRuntime
 
         var intentId = parent is null ? $"{_prefix}:{input.SessionId}:{_barSeq}:{right}" : parent.Orders++ == 0 ? parent.Id : $"{parent.Id}#{parent.Orders}";
         var decision = new DecisionKey(input.Now, _decisionTick);
+        var expires = input.Now.AddMilliseconds(ex.EntryOrderLifetimeMs);
+        if (parent?.ValidUntil is { } valid && valid < expires) expires = valid;         // an order never outlives its intent
         _waiting = null;
         _pending = new Intent
         {
             Id = intentId, Right = right, Token = bq.Token, Strike = bs.Strike!.Value, Expiry = _basket!.Expiry, LotSize = lot!.Value, Quantity = qty, SelectedAsk = bq.Ask,
-            Decision = decision, ExpiresAt = input.Now.AddMilliseconds(ex.EntryOrderLifetimeMs), Parent = parent,
+            Decision = decision, ExpiresAt = expires, Parent = parent,
         };
         output.Add(new EntryOrderPlaced($"{intentId}:placed", StrategyId, _config.Identity.Hash, _barSeq, input.Now, intentId, right, bq.Token, bs.Strike.Value, _basket.Expiry,
             lot.Value, qty, (decimal)bq.Ask, decision, _pending.ExpiresAt));
