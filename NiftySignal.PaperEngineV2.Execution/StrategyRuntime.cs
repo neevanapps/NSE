@@ -1,5 +1,6 @@
 using NiftySignal.PaperEngineV2.Core.Conditions;
 using NiftySignal.PaperEngineV2.Core.Config;
+using NiftySignal.PaperEngineV2.Core.Metrics;
 using NiftySignal.PaperEngineV2.Core.Evaluation;
 using NiftySignal.PaperEngineV2.Core.Frames;
 using NiftySignal.PaperEngineV2.Core.Pipeline;
@@ -80,6 +81,11 @@ public sealed class StrategyRuntime
     BasketIdentity? _basket;
     bool _barAllowsEntries;
     IntegrityFlags _barBlock;
+    // market-data integrity (only inputs that carry a mark change it): the newest affected bar of the session, and the block it causes while it is inside this strategy's lookback
+    readonly int _lookback;
+    int _contaminatedBar;
+    string? _contaminationCause;
+    string? _windowBlock;
     // the current input only
     bool _dirty;
     string? _entryBlock;
@@ -91,7 +97,33 @@ public sealed class StrategyRuntime
         _strategy = strategy; _config = strategy.Config; _options = options;
         _prefix = $"{_config.Identity.StrategyId}:{_config.Identity.Hash[..12]}";
         _cash = (decimal)_config.VirtualCapital;
+        _lookback = LookbackBars(_config);
     }
+
+    /// <summary>
+    /// Completed bars a decision of this configuration depends on: the longest window any of its conditions reads, and the five bars of the Avg5 price average. A session-to-date window, or a condition of an
+    /// unknown kind, depends on every bar.
+    /// </summary>
+    public static int LookbackBars(StrategyConfig config)
+    {
+        const int session = 1_000_000;
+        static int Bars(SummaryWindowId w) => w switch { SummaryWindowId.W5 => 5, SummaryWindowId.W10 => 10, SummaryWindowId.W50 => 50, SummaryWindowId.W100 => 100, _ => session };
+        static int Of(ConditionSpec? c) => c switch
+        {
+            null => 1,
+            GroupSpec g => g.Items.Select(Of).DefaultIfEmpty(1).Max(),
+            AtLeastSpec a => a.Items.Select(Of).DefaultIfEmpty(1).Max(),
+            ThresholdSpec t => Bars(t.Window),
+            MetricPairSpec p => Math.Max(Bars(p.WindowA), Bars(p.WindowB)),
+            CrossSpec x => Math.Min(session, Math.Max(Bars(x.Window), x.LevelMetric is null ? 1 : Bars(x.LevelWindow)) + 1),     // also reads the previous bar
+            _ => session,
+        };
+        var longest = Math.Max(Of(config.BuyCall), Math.Max(Of(config.BuyPut), Of(config.ExitConditions)));
+        return config.Timing == EntryTiming.Avg5Pullback ? Math.Max(longest, 5) : longest;
+    }
+
+    /// <summary>The newest affected bar still inside the lookback (0 = none) and how many further clean bars are needed.</summary>
+    public (int Bar, int CleanBarsRequired) Recovery => _windowBlock is null ? (0, 0) : (_contaminatedBar, _contaminatedBar + _lookback - _barSeq);
 
     public string StrategyId => _config.Identity.StrategyId;
 
@@ -190,13 +222,12 @@ public sealed class StrategyRuntime
         _session = input.SessionId;
         _quotes = new Dictionary<string, QuoteSnapshot>(StringComparer.Ordinal);
         foreach (var q in input.Quotes) _quotes.TryAdd(q.Token, q);              // first wins: a frame lists its basket quotes before its held quotes
-        _entryBlock = input.Safety.EntryBlock ?? input.Safety.Flatten ?? input.Safety.Invalidate;
-        _invalidate = input.Safety.Invalidate ?? input.Safety.Flatten;
         if (frame is not null)
         {
             var id = frame.Identity;
             var disposition = input.Disposition ?? throw new InvalidOperationException("a bar input needs its integrity disposition");
-            if (_warmupSession != id.SessionId) { _warmupSession = id.SessionId; _verifiedBars = 0; }
+            if (_warmupSession != id.SessionId) { _warmupSession = id.SessionId; _verifiedBars = 0; _contaminatedBar = 0; _contaminationCause = null; }
+            if (input.Integrity?.BarContamination is { } why) Contaminate(id.BarSeq, why);
             if (id.Verified) _verifiedBars++;                // completed, persisted and verified bars of this session evaluated so far (this one included); rebuilt identically by a journal replay
             _barSeq = id.BarSeq; _decisionTick = id.LastSourceTickId;
             _barAllowsEntries = disposition.EntriesAllowed && id.Verified;
@@ -204,6 +235,14 @@ public sealed class StrategyRuntime
             if (id.Verified) _basket = frame.Basket;
             _dirty = true;
         }
+
+        if (input.Integrity is { EarlierBar: > 0 } late) Contaminate(late.EarlierBar, late.EarlierCause ?? "affected bar");
+        _windowBlock = _contaminatedBar > 0 && _barSeq - _contaminatedBar < _lookback
+            ? $"contaminated rolling window: bar {_contaminatedBar} ({_contaminationCause}), {_contaminatedBar + _lookback - _barSeq} more clean bar(s) required"
+            : null;
+        // a contaminated window blocks and consumes entry intents exactly like invalid health; it never touches an exit
+        _entryBlock = input.Safety.EntryBlock ?? input.Safety.Flatten ?? input.Safety.Invalidate ?? _windowBlock;
+        _invalidate = input.Safety.Invalidate ?? input.Safety.Flatten ?? _windowBlock;
 
         MarkPositions(input);
         FillPendingExits(input, output);
@@ -242,8 +281,15 @@ public sealed class StrategyRuntime
         foreach (var p in _positions.Where(p => p.State == PositionState.Open).ToArray()) CheckOptionalExits(p, input, output);
         foreach (var p in _positions.Where(p => p.State == PositionState.Open)) CheckPartialTarget(p, input, output);
 
-        if (frame is not null && frame.Identity.Verified) EvaluateSignals(input, frame, istTime, output);     // signals are only evaluated on verified bars; quote mechanics above still ran
+        // signals (entries and the opposite-signal exit alike) are only evaluated on verified bars with a clean window; quote mechanics and protective, risk and session exits above still ran
+        if (frame is not null && frame.Identity.Verified && _windowBlock is null) EvaluateSignals(input, frame, istTime, output);
         AdvanceWaiting(input, istTime, output);
+    }
+
+    void Contaminate(int bar, string cause)
+    {
+        if (bar <= _contaminatedBar) return;
+        _contaminatedBar = bar; _contaminationCause = cause; _dirty = true;
     }
 
     static TimeOnly IstTime(DateTimeOffset at) => TimeOnly.FromTimeSpan((at + IstOffset).TimeOfDay);
@@ -492,6 +538,13 @@ public sealed class StrategyRuntime
             }
         }
 
+        if (input.Frame is { Identity.Verified: true } && _windowBlock is { } contaminated)
+        {
+            // no signal was evaluated: say so, distinct from "no signal" and from an unavailable metric
+            sink.Add(Make(OpportunityStage.Decision, _barSeq, "Unknown", OpportunityCategory.BlockedByRiskOrWindow, "ContaminatedWindow", contaminated, _positions.Any(p => p.State is PositionState.Open or PositionState.ExitPending), false, false, "None", null, null, null));
+            return;
+        }
+
         if (input.Frame is not { Identity.Verified: true } || _obs is not { } o) return;
         var dir = OpportunityClassifier.Direction(o.BuyCall, o.BuyPut);
         var right = o.BuyCall == Tri.True && o.BuyPut != Tri.True ? OptionRight.Call : o.BuyPut == Tri.True && o.BuyCall != Tri.True ? OptionRight.Put : (OptionRight?)null;
@@ -531,6 +584,7 @@ public sealed class StrategyRuntime
         }
 
         _pending = null; _waiting = null; _basket = null; _barAllowsEntries = false;
+        _contaminatedBar = 0; _contaminationCause = null; _windowBlock = null;
         _day = input.TradeDate; _realizedToday = 0m; _fillsToday = 0; _riskBreached = false; _dirty = true;
         var schedules = _options.CostSchedules.Where(s => string.Equals(s.Version, _config.FeeSchedule, StringComparison.Ordinal)).ToArray();
         _costs = new CostModel(new CostsConfig { Schedules = schedules }, input.TradeDate);          // throws (=> this strategy faults) when the schedule is not effective on the date
@@ -767,7 +821,8 @@ public sealed class StrategyRuntime
         var decision = new DecisionKey(input.Now, _decisionTick);
         p.State = PositionState.ExitPending; p.ExitReason = reason; p.ExitDecision = decision;
         // only the processing-lag limit is named: every other exit is written exactly as before, so earlier journals replay to identical events
-        p.ExitDetail = reason == ExitReason.Protective && input.Safety.Flatten is { } why && why.StartsWith(SafetyState.ProcessingLagPrefix, StringComparison.Ordinal) ? why : null;
+        p.ExitDetail = reason == ExitReason.Protective && input.Safety.Flatten is { } why
+            && (why.StartsWith(SafetyState.ProcessingLagPrefix, StringComparison.Ordinal) || why.StartsWith(SafetyState.InterruptionPrefix, StringComparison.Ordinal)) ? why : null;
         if (p.PartialState is Partial.Armed or Partial.Requested) p.PartialState = Partial.Cancelled;
         output.Add(new ExitRequested($"{p.Id}:xreq", StrategyId, _config.Identity.Hash, _barSeq, input.Now, p.Id, reason, decision, p.ExitDetail));
     }

@@ -20,6 +20,18 @@ public sealed record SafetyState(string? EntryBlock = null, string? Flatten = nu
 
     /// <summary>A <see cref="Flatten"/> reason that starts with this is the processing-lag limit: the exit it requests carries the reason in the ledger.</summary>
     public const string ProcessingLagPrefix = "observer processing lag reached";
+
+    /// <summary>A <see cref="Flatten"/> reason that starts with this is the market-data interruption limit; the exit it requests carries the reason in the ledger.</summary>
+    public const string InterruptionPrefix = "market data interruption reached";
+}
+
+/// <summary>
+/// The market-data integrity mark journaled with an input, so a replay reaches the same verdicts. <see cref="BarContamination"/> says why the input's completed bar is affected (null = clean).
+/// <see cref="EarlierBar"/> names a bar before it (already evaluated, or never evaluated) found to be affected (0 = none). An input WITHOUT a mark (journaled before this existed) changes nothing.
+/// </summary>
+public sealed record IntegrityState(string? BarContamination = null, int EarlierBar = 0, string? EarlierCause = null)
+{
+    public static readonly IntegrityState Clean = new();
 }
 
 /// <summary>
@@ -28,7 +40,7 @@ public sealed record SafetyState(string? EntryBlock = null, string? Flatten = nu
 /// </summary>
 public sealed record ExecutionInput(
     DateTimeOffset Now, DateOnly TradeDate, long SessionId, IReadOnlyList<QuoteSnapshot> Quotes, VixReading? Vix, IReadOnlyList<ContractAverage> Averages, SafetyState Safety,
-    MarketStateFrame? Frame = null, MarketStateFrame? Previous = null, FrameDisposition? Disposition = null)
+    MarketStateFrame? Frame = null, MarketStateFrame? Previous = null, FrameDisposition? Disposition = null, IntegrityState? Integrity = null)
 {
     /// <summary>The bar-driven form (replay and tests): the instant is the bar's end and the only quotes are the frame's own.</summary>
     public static ExecutionInput FromFrame(MarketStateFrame frame, MarketStateFrame? previous, FrameDisposition disposition) =>

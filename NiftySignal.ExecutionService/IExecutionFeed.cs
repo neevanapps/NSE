@@ -12,6 +12,9 @@ public sealed record FeedTick(string Token, CleanObserverTick Tick, bool IsVix, 
 
 public sealed record PublishedBar(int BarSeq, bool Verified, string? UnverifiedReason);
 
+/// <summary>The raw material of the integrity gate. <see cref="ThroughTickId"/>: every stored tick up to this id has been read, so a bar built from newer ticks must wait for the next cycle.</summary>
+public sealed record IntegrityRead(IReadOnlyList<TickReceipt> Receipts, IReadOnlyList<FeedDisconnect> Disconnects, long ThroughTickId);
+
 /// <summary>Everything the execution service reads from other processes' data. Read-only; nothing here is written by the service.</summary>
 public interface IExecutionFeed
 {
@@ -20,6 +23,12 @@ public interface IExecutionFeed
 
     /// <summary>Clean ticks of the session's options, future and India VIX stored since the previous call (the first call reads only a short look-back window).</summary>
     Task<IReadOnlyList<FeedTick>> ReadTicksAsync(V2SessionInfo session, DateTimeOffset now, CancellationToken ct);
+
+    /// <summary>
+    /// Called after <see cref="ReadTicksAsync"/>: the receive times of every raw future and option tick read since the previous call (with <paramref name="historyFrom"/>, also all stored since that instant) and
+    /// the day's recorded disconnections.
+    /// </summary>
+    Task<IntegrityRead> ReadIntegrityAsync(V2SessionInfo session, DateTimeOffset? historyFrom, CancellationToken ct);
 
     Task<IReadOnlyList<PublishedBar>> ReadPublishedAsync(long sessionId, int afterBarSeq, int limit, CancellationToken ct);
 

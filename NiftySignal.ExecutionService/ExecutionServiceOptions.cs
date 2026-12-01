@@ -31,6 +31,17 @@ public sealed record ExecutionServiceOptions
     public TimeSpan FlattenWhenNotLiveAfter { get; init; } = TimeSpan.Zero;
     /// <summary>No tick of any watched instrument for this long blocks entries (starting value).</summary>
     public TimeSpan MarketDataStale { get; init; } = TimeSpan.FromSeconds(10);
+    // ---- market-data integrity (FeedIntegrityGate); starting values, not tuned against results ----
+    /// <summary>No tick of the session future for this long is an interruption, and a bar overlapping such a pause is contaminated.</summary>
+    public TimeSpan FuturesSilence { get; init; } = TimeSpan.FromSeconds(10);
+    /// <summary>No tick of any session option for this long: the same.</summary>
+    public TimeSpan OptionSilence { get; init; } = TimeSpan.FromSeconds(10);
+    /// <summary>One contract of a bar's basket not heard for this long contaminates that bar only; zero = off. Never an interruption, never a protective exit.</summary>
+    public TimeSpan BasketContractSilence { get; init; } = TimeSpan.FromSeconds(10);
+    /// <summary>Time after a pause in which bars still count as affected by the catch-up data (the Observer's stable-ordering lag).</summary>
+    public TimeSpan CatchUpSettle { get; init; } = TimeSpan.FromSeconds(2);
+    /// <summary>An interruption of the whole futures or option feed, or a recorded disconnection, lasting this long requests the exit of every open position; zero = off.</summary>
+    public TimeSpan InterruptionProtectiveAfter { get; init; } = TimeSpan.FromSeconds(30);
     /// <summary>A protective or session exit still unfilled after this is alerted (starting value).</summary>
     public TimeSpan ExitStuckAfter { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromMilliseconds(250);
@@ -61,6 +72,13 @@ public sealed record ExecutionServiceOptions
         Check(FlattenGrace >= TimeSpan.Zero && FlattenGrace <= TimeSpan.FromMinutes(5), "FlattenGraceSeconds must be in [0, 300]");
         Check(FlattenWhenNotLiveAfter >= TimeSpan.Zero, "FlattenWhenNotLiveAfterSeconds must be >= 0");
         Check(MarketDataStale > TimeSpan.Zero, "MarketDataStaleSeconds must be positive");
+        bool Within(TimeSpan v, int low, int high) => v >= TimeSpan.FromSeconds(low) && v <= TimeSpan.FromSeconds(high);
+        Check(Within(FuturesSilence, 1, 300), "FuturesSilenceSeconds must be in [1, 300]");
+        Check(Within(OptionSilence, 1, 300), "OptionSilenceSeconds must be in [1, 300]");
+        Check(BasketContractSilence == TimeSpan.Zero || Within(BasketContractSilence, 1, 300), "BasketContractSilenceSeconds must be 0 or in [1, 300]");
+        Check(Within(CatchUpSettle, 0, 60), "CatchUpSettleSeconds must be in [0, 60]");
+        Check(InterruptionProtectiveAfter == TimeSpan.Zero || (InterruptionProtectiveAfter >= FuturesSilence && InterruptionProtectiveAfter >= OptionSilence && InterruptionProtectiveAfter <= TimeSpan.FromMinutes(5)),
+            "InterruptionProtectiveSeconds must be 0, or at least the silence limits and at most 300");
         Check(PollInterval >= TimeSpan.FromMilliseconds(50) && PollInterval <= TimeSpan.FromSeconds(2), "PollIntervalMilliseconds must be in [50, 2000]");
         Check(TickBatchSize is >= 100 and <= 200_000, "TickBatchSize must be in [100, 200000]");
         Check(JournalReplayBatchSize is >= 1 and <= 5_000, "JournalReplayBatchSize must be in [1, 5000]");
@@ -93,6 +111,11 @@ public sealed record ExecutionServiceOptions
             FlattenGrace = Seconds("FlattenGraceSeconds", d.FlattenGrace),
             FlattenWhenNotLiveAfter = Seconds("FlattenWhenNotLiveAfterSeconds", d.FlattenWhenNotLiveAfter),
             MarketDataStale = Seconds("MarketDataStaleSeconds", d.MarketDataStale),
+            FuturesSilence = Seconds("FuturesSilenceSeconds", d.FuturesSilence),
+            OptionSilence = Seconds("OptionSilenceSeconds", d.OptionSilence),
+            BasketContractSilence = Seconds("BasketContractSilenceSeconds", d.BasketContractSilence),
+            CatchUpSettle = Seconds("CatchUpSettleSeconds", d.CatchUpSettle),
+            InterruptionProtectiveAfter = Seconds("InterruptionProtectiveSeconds", d.InterruptionProtectiveAfter),
             ExitStuckAfter = Seconds("ExitStuckAfterSeconds", d.ExitStuckAfter),
             PollInterval = Value("PollIntervalMilliseconds", d.PollInterval, t => TimeSpan.FromMilliseconds(Int(t))),
             TickBatchSize = Value("TickBatchSize", d.TickBatchSize, Int),

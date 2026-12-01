@@ -16,6 +16,13 @@ sealed class ManualClock(DateTimeOffset start) : TimeProvider
     public DateTimeOffset Now { get; set; } = start;
 
     public override DateTimeOffset GetUtcNow() => Now;
+
+    /// <summary>The monotonic clock follows <see cref="Now"/> unless a test sets it apart (a wall-clock step).</summary>
+    public DateTimeOffset? Monotonic { get; set; }
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp() => (Monotonic ?? Now).UtcTicks;
 }
 
 static class FrameFixtures

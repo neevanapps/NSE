@@ -12,11 +12,12 @@ public sealed record ObserverState(
 
 public sealed record ProtectionContext(
     DateTimeOffset Now, TimeOnly IstTime, ObserverState Observer, bool HasOpenPositions, TimeSpan NotLiveFor, DateTimeOffset? LatestMarketDataAt, bool Reconciled, string? FrameProblem,
-    DateTimeOffset? OldestUnprocessedTickAt = null, DateTimeOffset? TicksReadFrom = null, bool BarEvaluationOverdue = false, DateTimeOffset? ObserverReadAt = null, DateTimeOffset? BarsBehindSince = null);
+    DateTimeOffset? OldestUnprocessedTickAt = null, DateTimeOffset? TicksReadFrom = null, bool BarEvaluationOverdue = false, DateTimeOffset? ObserverReadAt = null, DateTimeOffset? BarsBehindSince = null,
+    string? Interruption = null, string? ProtectiveInterruption = null);              // the feed integrity gate's verdict (FeedHealth)
 
 /// <summary>
 /// The independent fail-closed gate (decision A6). Pure. <see cref="SafetyState.EntryBlock"/> forbids entries; <see cref="SafetyState.Invalidate"/> marks the blocks that also consume pending intents
-/// (invalid or stale Observer health, unreconciled execution state); stale market data, a bar problem and Observer processing lag are temporary. <see cref="SafetyState.Flatten"/> additionally requests the exit of every open position.
+/// (invalid or stale Observer health, unreconciled execution state, an interrupted or unknown market-data feed); stale market data, a bar problem and Observer processing lag are temporary. <see cref="SafetyState.Flatten"/> additionally requests the exit of every open position.
 /// It depends on no completed bar and no Dashboard.
 /// </summary>
 public static class ProtectionPolicy
@@ -45,11 +46,14 @@ public static class ProtectionPolicy
         else if (o.FlattenWhenNotLiveAfter > TimeSpan.Zero && c.NotLiveFor > o.FlattenWhenNotLiveAfter) flatten = "observer has not been live for longer than the configured limit";
         // last, so that the causes above keep their own reason; it applies whatever the heartbeat and the status say
         flatten ??= ProcessingLagLimit(c, o);
+        // an interruption that lasts: held positions get an exit request (it fills only on a later fresh quote). Detected by the clock, so it needs no further tick or bar
+        if (c.HasOpenPositions) flatten ??= c.ProtectiveInterruption;
 
         var block = observer.ReadFailed ? "observer state is unreadable"
             : !observer.SessionExists ? "observer session is missing"
             : observer.Status != AdaptiveRuntimeStatus.Live ? $"observer is not live ({observer.Status?.ToString() ?? "no runtime state"})"
             : age is not { } fresh || fresh > o.ObserverHeartbeatStale ? "observer heartbeat is stale"
+            : c.Interruption is { } interrupted ? interrupted
             : c.LatestMarketDataAt is not { } data || c.Now - data > o.MarketDataStale ? "market data is stale"
             : !c.Reconciled ? "execution state is not reconciled with the ledger"
             : c.FrameProblem ?? ProcessingBlock(c, o);
@@ -59,7 +63,7 @@ public static class ProtectionPolicy
             : !observer.ReadFailed && observer.Status != AdaptiveRuntimeStatus.Live ? $"observer is not live ({observer.Status?.ToString() ?? "no runtime state"})"
             : heartbeatStale ? "observer heartbeat is stale"
             : !c.Reconciled ? "execution state is not reconciled with the ledger"
-            : null;
+            : c.Interruption;
         return new SafetyState(block ?? flatten, flatten, invalid ?? flatten);
     }
 

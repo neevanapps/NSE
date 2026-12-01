@@ -30,6 +30,8 @@ public sealed class DbExecutionFeed(Func<AdaptiveObserverDbContext> observerDb, 
     string? _vixToken;
     string? _futureToken;
     ObserverState _lastObserver = new(false, null, null);
+    readonly List<TickReceipt> _receipts = [];          // of the raw ticks read and not yet handed to the integrity gate
+    static readonly TimeSpan HistoryExchangeMargin = TimeSpan.FromMinutes(10);
 
     public async Task<SessionRead> ReadSessionAsync(DateOnly tradeDate, CancellationToken ct)
     {
@@ -84,6 +86,7 @@ public sealed class DbExecutionFeed(Func<AdaptiveObserverDbContext> observerDb, 
             var from = (now - options.StartupQuoteLookback).ToUniversalTime();
             var window = db.Ticks.AsNoTracking().Where(t => tokens.Contains(t.Token) && t.ExchangeTimestamp >= from && t.ReceivedAt >= from && t.Id <= upper);
             var normalizer = new AdaptiveIncrementalTickNormalizer();
+            _receipts.Clear();
             Append(result, normalizer, await ProjectAsync(window.OrderBy(t => t.Id), ct));
             _normalizer = normalizer; _cursor = upper; _tickSession = session.SessionId;
             return result;
@@ -103,7 +106,35 @@ public sealed class DbExecutionFeed(Func<AdaptiveObserverDbContext> observerDb, 
     void Append(List<FeedTick> into, AdaptiveIncrementalTickNormalizer normalizer, IReadOnlyList<(string Token, ObserverRawTick Tick)> raw)
     {
         foreach (var (token, tick) in raw)
+        {
+            if (token != _vixToken) _receipts.Add(new TickReceipt(token, tick.ReceivedAt, token == _futureToken));     // before de-duplication: a repeated payload still proves the feed
             if (normalizer.Process(token, tick) is { } clean) into.Add(new FeedTick(token, clean, token == _vixToken, token == _futureToken));
+        }
+    }
+
+    public async Task<IntegrityRead> ReadIntegrityAsync(V2SessionInfo session, DateTimeOffset? historyFrom, CancellationToken ct)
+    {
+        if (_tickSession != session.SessionId) throw new InvalidOperationException("the session's ticks have not been read yet");
+        if (_futureToken is null) throw new InvalidOperationException("the session names no future instrument");
+        await using var db = sourceDb();
+        var day = new DateTimeOffset(session.TradeDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(5.5)).ToUniversalTime();
+        var disconnects = await db.DataGaps.AsNoTracking().Where(g => g.StartedAt >= day).OrderBy(g => g.Id).Select(g => new FeedDisconnect(g.Id, g.StartedAt, g.EndedAt)).ToListAsync(ct);
+
+        var receipts = new List<TickReceipt>();
+        if (historyFrom is { } since)
+        {
+            var from = since.ToUniversalTime();
+            var floor = from - HistoryExchangeMargin;       // the index is on (token, exchange time); a tick received after `from` may carry a somewhat older exchange time
+            var tokens = session.LotSizes.Keys.Append(_futureToken).ToList();
+            var upper = _cursor;
+            await foreach (var t in db.Ticks.AsNoTracking().Where(t => tokens.Contains(t.Token) && t.ExchangeTimestamp >= floor && t.ReceivedAt >= from && t.Id <= upper)
+                               .OrderBy(t => t.Id).Select(t => new { t.Token, t.ReceivedAt }).AsAsyncEnumerable().WithCancellation(ct))
+                receipts.Add(new TickReceipt(t.Token, t.ReceivedAt, t.Token == _futureToken));
+        }
+
+        receipts.AddRange(_receipts);
+        _receipts.Clear();
+        return new IntegrityRead(receipts, disconnects, _cursor);
     }
 
     static async Task<IReadOnlyList<(string Token, ObserverRawTick Tick)>> ProjectAsync(IQueryable<NiftySignal.Domain.Entities.Tick> query, CancellationToken ct)

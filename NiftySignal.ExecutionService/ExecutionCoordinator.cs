@@ -64,6 +64,17 @@ public sealed class ExecutionCoordinator(
     DateTimeOffset? _progressThrough;
     DateTimeOffset _observerReadAt;                  // when the Observer state in use was read: the protective processing-lag limit is measured up to here
     int? _observerBar;
+    // market-data integrity: one gate for every strategy, rebuilt from stored data after a start, a rebuild or a new session
+    static readonly TimeOnly SessionOpen = new(9, 15);
+    readonly FeedIntegrityGate _integrity = new(options, clock);
+    long? _integritySession;
+    DateTimeOffset? _historyFrom;                    // set until the stored history has been read once
+    long _integrityThrough;                          // stored ticks read up to this id: a bar built from newer ticks waits
+    readonly List<(long SessionId, int BarSeq, DateTimeOffset Start, DateTimeOffset End, string[] Tokens)> _journaled = [];    // bars replayed by the last rebuild
+    bool _journalUnmarked;                           // the replayed journal holds a bar without an integrity mark
+    (long SessionId, int BarSeq, DateTimeOffset End)? _lastBar;      // the newest bar the engine has evaluated
+    (int Bar, string Cause)? _earlier;               // a bar before the next input found affected: carried until an input with it is applied
+    string? _integrityText;
 
     public ExecutionSnapshot? Snapshot { get; private set; }
 
@@ -131,6 +142,7 @@ public sealed class ExecutionCoordinator(
             // ticks come from the trading database: protective exits keep their quotes even while the Observer database is unreadable
             var readAt = clock.GetUtcNow();
             foreach (var t in await feed.ReadTicksAsync(known, readAt, ct)) Observe(t);
+            await ReadIntegrityAsync(known, ct);          // after the ticks and before any bar: the verdict is never older than a bar it judges
             ticksRead = barsDone = System.Diagnostics.Stopwatch.GetTimestamp();
             _ticksReadFrom ??= readAt - options.StartupQuoteLookback;       // only once a first read has succeeded
         }
@@ -150,7 +162,7 @@ public sealed class ExecutionCoordinator(
             var references = _engine.Statuses().Select(s => s.Pending?.ReferenceToken).OfType<string>().Distinct().ToList();
             var averages = read.Session is null ? [] : await AveragesAsync(session, references, _consumer?.Status.LastBarSeq ?? 0, ct);
             var at = clock.GetUtcNow();
-            await ApplyAsync(new ExecutionInput(at, today, session.SessionId, QuotesOf(watched), _vix, averages, Safety(observer, at)), ct);
+            await ApplyAsync(new ExecutionInput(at, today, session.SessionId, QuotesOf(watched), _vix, averages, Safety(observer, at), Integrity: Mark(null)), ct);
             await PublishMarksAsync(at, ct);
         }
 
@@ -257,6 +269,7 @@ public sealed class ExecutionCoordinator(
         _day = today; _engine = null; _session = null; _board = null; _boardSession = null; _vix = null; _marketDataAt = null; _notLiveSince = null;
         _quotes.Clear(); _averages.Clear(); _exitSince.Clear();
         _unassembledBar = _unacceptedBar = 0; _decisions.Reset();
+        _integritySession = null; _integrityThrough = 0; _earlier = null; _lastBar = null; _integrityText = null; _journaled.Clear(); _journalUnmarked = false;
         ResetProgress();
     }
 
@@ -264,6 +277,61 @@ public sealed class ExecutionCoordinator(
     {
         _unprocessed.Clear(); _ticksReadFrom = null; _barsBehindSince = null; _barsWereCurrent = false;
     }
+
+    /// <summary>
+    /// Feeds the gate with the raw receive times and the recorded disconnections. The first read after a start or a rebuild goes back far enough to judge every bar not yet judged: to the session open when the
+    /// journal is empty or holds unmarked bars, otherwise to the start of the last journaled bar. A failure leaves integrity UNKNOWN (entries blocked, bars marked), never healthy.
+    /// </summary>
+    async Task ReadIntegrityAsync(V2SessionInfo session, CancellationToken ct)
+    {
+        if (_integritySession != session.SessionId)
+        {
+            var open = new DateTimeOffset(session.TradeDate.ToDateTime(SessionOpen), Ist).ToUniversalTime();
+            var last = _journaled.LastOrDefault(b => b.SessionId == session.SessionId);
+            _historyFrom = !_journalUnmarked && last.BarSeq > 0 && last.Start > open ? last.Start : open;
+            _integrity.Reset(_historyFrom.Value);
+            _integritySession = session.SessionId; _integrityThrough = 0; _earlier = null;
+        }
+
+        try
+        {
+            var read = await feed.ReadIntegrityAsync(session, _historyFrom, ct);
+            _integrity.Known();
+            _integrity.Observe(read.Receipts, read.Disconnects);
+            _integrityThrough = read.ThroughTickId;
+            if (_historyFrom is not { } from) return;
+            _historyFrom = null;
+            // bars already evaluated before the restart, judged again from the stored data
+            foreach (var b in _journaled.Where(b => b.SessionId == session.SessionId && b.End > from))
+                if (_integrity.ContaminationOf(b.Start, b.End, b.Tokens) is { } why) Earlier(b.BarSeq, why);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (_integrity.IsKnown) log?.LogError(ex, "Market-data integrity cannot be established for session {SessionId}: entries stay blocked.", session.SessionId);
+            _integrity.Unknown("the stored feed data cannot be read");
+        }
+    }
+
+    void Earlier(int bar, string cause)
+    {
+        if (_earlier is not { } e || bar > e.Bar) _earlier = (bar, cause);
+    }
+
+    /// <summary>The integrity mark of the next input: the verdict on its bar, and any earlier bar still to be announced (including bars between this one and the last evaluated one that were never evaluated).</summary>
+    IntegrityState Mark(MarketStateFrame? frame)
+    {
+        string? contamination = null;
+        if (frame is { Identity: var id })
+        {
+            contamination = _integrity.ContaminationOf(id.BarStartAvailableAt, id.BarEndAvailableAt, TokensOf(frame));
+            if (_lastBar is { } p && p.SessionId == id.SessionId && id.BarSeq > p.BarSeq + 1 && _integrity.ContaminationOf(p.End, id.BarStartAvailableAt, []) is { } hole)
+                Earlier(id.BarSeq - 1, hole);
+        }
+
+        return _earlier is { } e ? new IntegrityState(contamination, e.Bar, e.Cause) : contamination is null ? IntegrityState.Clean : new IntegrityState(contamination);
+    }
+
+    static string[] TokensOf(MarketStateFrame frame) => frame.Basket.Slots.Select(s => s.Token).OfType<string>().ToArray();
 
     SafetyState Safety(ObserverState observer, DateTimeOffset now)
     {
@@ -273,9 +341,10 @@ public sealed class ExecutionCoordinator(
         else _barsBehindSince ??= now;
         var overdue = behind && (!_barsWereCurrent || now - _barsBehindSince > options.MaxProcessingLag);
 
+        var health = _integrity.Health();
         return ProtectionPolicy.Evaluate(new ProtectionContext(
             now, TimeOnly.FromDateTime((now + Ist).DateTime), observer, _engine?.HeldTokens.Count > 0, _notLiveSince is { } since ? now - since : TimeSpan.Zero, _marketDataAt, _reconciled, _frameProblem,
-            _unprocessed.TryPeek(out var oldest, out _) ? oldest : null, _ticksReadFrom, overdue, _observerReadAt, _barsBehindSince), options);
+            _unprocessed.TryPeek(out var oldest, out _) ? oldest : null, _ticksReadFrom, overdue, _observerReadAt, _barsBehindSince, health.Interruption, health.ProtectiveInterruption), options);
     }
 
     void Observe(FeedTick t)
@@ -337,6 +406,8 @@ public sealed class ExecutionCoordinator(
             }
 
             _frameProblem = null;
+            // the bar must not outrun the ticks the gate has seen: it is evaluated next cycle, with the newer ticks read. With integrity unknown it is evaluated, marked
+            if (_integrity.IsKnown && frame.Identity.LastSourceTickId > _integrityThrough) return;
             _consumer ??= NewConsumer();
             _capture.Next = null;
             await _consumer.HandleAsync(frame, ct);
@@ -354,7 +425,7 @@ public sealed class ExecutionCoordinator(
             var tokens = _engine.WatchedTokens().Concat(accepted.Frame.Basket.Slots.Select(s => s.Token).OfType<string>());
             var averages = await AveragesAsync(session, references, accepted.Frame.Identity.BarSeq, ct);
             var now = clock.GetUtcNow();
-            await ApplyAsync(new ExecutionInput(now, accepted.Frame.Identity.TradeDate, session.SessionId, QuotesOf(tokens), _vix, averages, Safety(observer, now), accepted.Frame, accepted.Previous, accepted.Disposition), ct);
+            await ApplyAsync(new ExecutionInput(now, accepted.Frame.Identity.TradeDate, session.SessionId, QuotesOf(tokens), _vix, averages, Safety(observer, now), accepted.Frame, accepted.Previous, accepted.Disposition, Mark(accepted.Frame)), ct);
         }
     }
 
@@ -363,13 +434,14 @@ public sealed class ExecutionCoordinator(
         _opportunities?.Discard();
         var (changed, events) = _engine!.Step(input);
         // every bar is journaled: the replayed previous-frame link and sequence must match the live ones
-        if (!changed && input.Frame is null) { Committed(input); return; }
+        if (!changed && input.Frame is null) { Acknowledge(input); Committed(input); return; }
         var queued = new List<(string, string, PaperEvent, string)>();
         foreach (var e in events)
             if (AlertFormatter.ClassOf(e) is { } c && options.Alerts.Enabled(c))
                 queued.Add((AlertFormatter.AlertId(e, c), c.ToString(), e, AlertFormatter.Format(e, VersionOf(e.StrategyId), EntryContextLookup.Resolve(db, e))));
         if (beforeCommit is not null) await beforeCommit(ct);
         await _store.CommitAsync(Owner, input, events, queued, ct);
+        Acknowledge(input);
         Committed(input);
         // the detailed trade commentary: one structured line per committed ledger event (the Dashboard shows positions and totals only)
         foreach (var e in events)
@@ -377,6 +449,14 @@ public sealed class ExecutionCoordinator(
         // failures are also sent directly, whatever the outbox opt-ins are
         foreach (var e in events)
             if (e is LiquidationFailed or StrategyFaulted or PositionUnresolved) alerts.Raise(AlertFormatter.Format(e, VersionOf(e.StrategyId)));
+    }
+
+    /// <summary>The input's verdicts are applied (and durable where they changed anything).</summary>
+    void Acknowledge(ExecutionInput input)
+    {
+        _integrity.Acknowledge();
+        if (input.Integrity is { EarlierBar: > 0 }) _earlier = null;
+        if (input.Frame is { Identity: var id }) _lastBar = (id.SessionId, id.BarSeq, id.BarEndAvailableAt);
     }
 
     /// <summary>After the input is durable (or needed no commit): the held opportunity rows go to their table and the decision lines to the log file.</summary>
@@ -400,6 +480,7 @@ public sealed class ExecutionCoordinator(
     {
         _consumer = null; _consumerSession = null; _skippedThrough = 0; _frameProblem = null; _reconciled = false; _reconcileDetail = null;
         _barsBehindSince = null; _barsWereCurrent = false;
+        _integritySession = null; _lastBar = null; _journaled.Clear(); _journalUnmarked = false;
         var page = await _store.ReadJournalPageAsync(_day, 0, options.JournalReplayBatchSize, ct);
         // the lot sizes of the frozen session are needed to reproduce the day's orders
         if (page.Count > 0 && _session is null) return;
@@ -424,6 +505,9 @@ public sealed class ExecutionCoordinator(
                     inputs++;
                     if (input.Frame is not { } frame) continue;
                     previous = frame;
+                    _journaled.Add((frame.Identity.SessionId, frame.Identity.BarSeq, frame.Identity.BarStartAvailableAt, frame.Identity.BarEndAvailableAt, TokensOf(frame)));
+                    _journalUnmarked |= input.Integrity is null;
+                    _lastBar = (frame.Identity.SessionId, frame.Identity.BarSeq, frame.Identity.BarEndAvailableAt);
                     if (!hashes.TryGetValue(frame.Identity.SessionId, out var bars)) bars = hashes[frame.Identity.SessionId] = [];
                     bars.TryAdd(frame.Identity.BarSeq, frame.Hash);
                 }
@@ -496,6 +580,7 @@ public sealed class ExecutionCoordinator(
         if (marketDay && safety.Flatten is { } lag && lag.StartsWith(SafetyState.ProcessingLagPrefix, StringComparison.Ordinal))
             conditions["processing-lag"] = $"{lag}: entries are blocked and the exit of every open position is requested";
         if (_frameProblem is { } frame) conditions["frames"] = frame;
+        DescribeIntegrity(conditions, positions, marketDay && time < MarketTo, now);
         foreach (var key in _exitSince.Keys.Where(k => positions.All(p => p.PositionId != k)).ToArray()) _exitSince.Remove(key);
         foreach (var p in positions.Where(p => p.State == PositionState.ExitPending && p.ExitReason is ExitReason.Protective or ExitReason.Terminal or ExitReason.RiskLiquidation))
         {
@@ -509,6 +594,33 @@ public sealed class ExecutionCoordinator(
         if (_earlierDayOutstanding is { } earlier) conditions["earlier-day"] = earlier;
         if (engine.ActivationFailures.Count > 0) conditions["activation"] = "strategies not activated: " + string.Join("; ", engine.ActivationFailures.Select(a => $"{a.StrategyId} {a.Detail}"));
         return conditions;
+    }
+
+    /// <summary>
+    /// The integrity diagnostics, in the existing condition channel (heartbeat, Dashboard, one alert per episode and one when it clears): interrupted, or recovering with the affected bar and the clean bars each
+    /// strategy still needs; and a held contract that is not being heard.
+    /// </summary>
+    void DescribeIntegrity(Dictionary<string, string> conditions, IReadOnlyList<PositionView> positions, bool sessionOpen, DateTimeOffset now)
+    {
+        var interruption = sessionOpen && _integrity.Started ? _integrity.Health().Interruption : null;
+        var recovering = _engine!.Runtimes.Select(r => (r.StrategyId, r.Recovery.Bar, r.Recovery.CleanBarsRequired)).Where(r => r.CleanBarsRequired > 0).ToList();
+        var text = interruption is not null ? $"market data integrity: {interruption}. Entries are blocked for every strategy"
+            : recovering.Count > 0
+                ? $"market data integrity recovery in progress: bar {recovering.Max(r => r.Bar)} is contaminated; entries blocked until clean bars complete ({string.Join(", ", recovering.Select(r => $"{r.StrategyId} {r.CleanBarsRequired}"))})"
+                : null;
+        if (text is not null) conditions["integrity"] = text;
+        // logged when the state changes, not on every cycle
+        var state = text is null ? null : interruption ?? $"recovering from bar {recovering.Max(r => r.Bar)}";
+        if (state != _integrityText)
+        {
+            if (state is null) log?.LogInformation("Market data integrity restored.");
+            else log?.LogWarning("{Integrity}", text);
+            _integrityText = state;
+        }
+
+        if (!sessionOpen) return;
+        foreach (var token in _integrity.Unheard(positions.Select(p => p.Token)))
+            conditions["held:" + token] = $"held contract {token} is not being received: its exit cannot fill until a fresh quote arrives";
     }
 
     async Task WriteHeartbeatAsync(ExecutionSnapshot snapshot, CancellationToken ct)

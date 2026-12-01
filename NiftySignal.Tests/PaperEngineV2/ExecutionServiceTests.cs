@@ -221,6 +221,62 @@ public class ExecutionServicePureTests
     }
 }
 
+/// <summary>What the database feed hands the integrity gate (in-memory provider: query shape, not PostgreSQL semantics).</summary>
+public class ExecutionIntegrityFeedTests
+{
+    [Fact]
+    public async Task Integrity_ReadsStoredHistoryOnce_ThenOnlyNewReceipts_WithoutTheVix_AndTodaysDisconnections()
+    {
+        var name = Guid.NewGuid().ToString("N");
+        var source = new DbContextOptionsBuilder<NiftySignalDbContext>().UseInMemoryDatabase(name).Options;
+        var observer = new DbContextOptionsBuilder<AdaptiveObserverDbContext>().UseInMemoryDatabase(name + "o").Options;
+        await using (var db = new AdaptiveObserverDbContext(observer))
+        {
+            db.Sessions.Add(new AdaptiveSessionStateRow
+            {
+                Id = 1, TradeDate = FrameFixtures.Day, ModelVersion = AdaptiveFixedClockV1.ModelVersion, FutureToken = "FUT", FutureSymbol = "FUT", WeeklyOptionExpiry = FrameFixtures.Expiry,
+                OptionUniverseJson = System.Text.Json.JsonSerializer.Serialize(new[] { new ObserverOptionInstrument("CE26000", "CE26000", OptionType.Call, 26_000, FrameFixtures.Expiry, 65) }),
+                FutureExpiry = FrameFixtures.Expiry, SourceBranch = "test", SourceCommitSha = "test", EstimatorName = "test",
+                BuildUtc = FrameFixtures.T0, OpeningWindowStartUtc = FrameFixtures.T0, OpeningWindowEndUtc = FrameFixtures.T0, CreatedAtUtc = FrameFixtures.T0,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var now = FrameFixtures.End(0);
+        async Task AddTickAsync(long id, string token, DateTimeOffset at)
+        {
+            await using var db = new NiftySignalDbContext(source);
+            db.Ticks.Add(new Tick { Id = id, Token = token, Exchange = Exchange.Nfo, ExchangeTimestamp = at, ReceivedAt = at, LastPrice = 120m, Volume = id });
+            await db.SaveChangesAsync();
+        }
+
+        await AddTickAsync(1, "FUT", now.AddMinutes(-20));         // before the history asked for
+        await AddTickAsync(2, "FUT", now.AddMinutes(-5));
+        await AddTickAsync(3, "CE26000", now.AddMinutes(-4));
+        await AddTickAsync(4, "OTHER", now.AddMinutes(-3));        // outside the session universe
+        await using (var db = new NiftySignalDbContext(source))
+        {
+            db.DataGaps.Add(new DataGap { Id = 1, StartedAt = now.AddDays(-1), EndedAt = now.AddDays(-1).AddSeconds(5), Reason = "yesterday" });
+            db.DataGaps.Add(new DataGap { Id = 2, StartedAt = now.AddMinutes(-2), Reason = "open" });
+            await db.SaveChangesAsync();
+        }
+
+        var feed = new DbExecutionFeed(() => new AdaptiveObserverDbContext(observer), () => new NiftySignalDbContext(source), new ExecutionServiceOptions());
+        var session = (await feed.ReadSessionAsync(FrameFixtures.Day, default)).Session!;
+        await feed.ReadTicksAsync(session, now, default);
+        var first = await feed.ReadIntegrityAsync(session, now.AddMinutes(-10), default);
+        Assert.Equal([("FUT", true), ("CE26000", false)], first.Receipts.Select(r => (r.Token, r.IsFuture)));
+        Assert.Equal(4, first.ThroughTickId);
+        Assert.Equal(new FeedDisconnect(2, now.AddMinutes(-2), null), Assert.Single(first.Disconnects));
+
+        await AddTickAsync(5, "FUT", now.AddSeconds(1));
+        await feed.ReadTicksAsync(session, now.AddSeconds(2), default);
+        var next = await feed.ReadIntegrityAsync(session, null, default);
+        Assert.Equal(new TickReceipt("FUT", now.AddSeconds(1), true), Assert.Single(next.Receipts));
+        Assert.Equal(5, next.ThroughTickId);
+    }
+}
+
 /// <summary>Moves the paper ledger to another writer the way it happens in service: the owner's database session is gone and a second writer takes the free lock.</summary>
 internal static class LedgerTransfer
 {
@@ -263,6 +319,33 @@ public class ExecutionServicePostgresTests
         public Queue<FeedTick> Ticks { get; } = new();
         public SortedDictionary<int, MarketStateFrame> Bars { get; } = [];
         long _tickId = 10_000;
+        DateTimeOffset _now;
+        DateTimeOffset? _heard;
+
+        // the integrity gate's input: by default every contract and the future are heard every 5 s up to each cycle; a test silences some of them
+        public Func<TickReceipt, bool> Heard { get; set; } = _ => true;
+        public List<FeedDisconnect> Disconnects { get; } = [];
+        public long ThroughTickId { get; set; } = long.MaxValue;
+        public bool IntegrityFails { get; set; }
+        public List<DateTimeOffset?> HistoryReads { get; } = [];
+
+        public Task<IntegrityRead> ReadIntegrityAsync(V2SessionInfo session, DateTimeOffset? historyFrom, CancellationToken ct)
+        {
+            if (IntegrityFails) throw new InvalidOperationException("the stored feed is unreadable");
+            HistoryReads.Add(historyFrom);
+            var receipts = new List<TickReceipt>();
+            var from = historyFrom ?? _heard ?? _now;
+            var tokens = session.LotSizes.Keys.Append("FUT").ToList();
+            for (var at = from; ; at = at.AddSeconds(5))
+            {
+                if (at > _now) at = _now;
+                receipts.AddRange(tokens.Select(t => new TickReceipt(t, at, t == "FUT")).Where(Heard));
+                if (at >= _now) break;
+            }
+
+            _heard = _now;
+            return Task.FromResult(new IntegrityRead(receipts, Disconnects.ToList(), ThroughTickId));
+        }
 
         public void Quote(string token, double bid, double ask, DateTimeOffset at) =>
             Ticks.Enqueue(new FeedTick(token, new CleanObserverTick(++_tickId, at, at, ask, bid, ask, 650, 650, 1, null), false));
@@ -271,6 +354,7 @@ public class ExecutionServicePostgresTests
 
         public Task<IReadOnlyList<FeedTick>> ReadTicksAsync(V2SessionInfo session, DateTimeOffset now, CancellationToken ct)
         {
+            _now = now;
             var list = Ticks.ToList();
             Ticks.Clear();
             return Task.FromResult<IReadOnlyList<FeedTick>>(list);

@@ -206,12 +206,13 @@ public static class Pev2Write
 
 /// <summary>One execution input as journaled. The frame is stored as its canonical payload; the previous frame is the one journaled before it (the disposition says whether it may be used).</summary>
 public sealed record JournaledInput(
-    DateTimeOffset Now, DateOnly TradeDate, long SessionId, IReadOnlyList<QuoteSnapshot> Quotes, VixReading? Vix, IReadOnlyList<ContractAverage> Averages, SafetyState Safety, string? Frame, FrameDisposition? Disposition)
+    DateTimeOffset Now, DateOnly TradeDate, long SessionId, IReadOnlyList<QuoteSnapshot> Quotes, VixReading? Vix, IReadOnlyList<ContractAverage> Averages, SafetyState Safety, string? Frame, FrameDisposition? Disposition,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IntegrityState? Integrity = null)
 {
     static readonly JsonSerializerOptions Options = new() { Converters = { new JsonStringEnumConverter() } };
 
     public static string Serialize(ExecutionInput i) => JsonSerializer.Serialize(
-        new JournaledInput(i.Now, i.TradeDate, i.SessionId, i.Quotes, i.Vix, i.Averages, i.Safety, i.Frame?.PayloadJson, i.Disposition), Options);
+        new JournaledInput(i.Now, i.TradeDate, i.SessionId, i.Quotes, i.Vix, i.Averages, i.Safety, i.Frame?.PayloadJson, i.Disposition, i.Integrity), Options);
 
     public static JournaledInput Deserialize(string json) => JsonSerializer.Deserialize<JournaledInput>(json, Options) ?? throw new InvalidOperationException("empty execution journal row");
 
@@ -219,7 +220,7 @@ public sealed record JournaledInput(
     {
         var frame = Frame is null ? null : FrameSerializer.Read(Frame);
         var disposition = Disposition is null ? null : Disposition with { IsReplay = true };
-        return new ExecutionInput(Now, TradeDate, SessionId, Quotes, Vix, Averages, Safety, frame, disposition is { PreviousFrameUsable: true } ? previousJournaled : null, disposition);
+        return new ExecutionInput(Now, TradeDate, SessionId, Quotes, Vix, Averages, Safety, frame, disposition is { PreviousFrameUsable: true } ? previousJournaled : null, disposition, Integrity);
     }
 }
 
