@@ -62,6 +62,9 @@ public class IntegrityRecoveryTests
                 safety ?? SafetyState.Healthy, Integrity: integrity ?? IntegrityState.Clean));
         }
 
+        public void Quote(DateTimeOffset now, double bid, double ask) =>
+            Step(new ExecutionInput(now, Day, 1, [new QuoteSnapshot("CE26000", bid, ask, 650, 650, now.AddMilliseconds(-100), 9_000 + Inputs.Count, bid)], new VixReading(14, now.AddSeconds(-1)), [], SafetyState.Healthy, Integrity: IntegrityState.Clean));
+
         public List<T> Of<T>() where T : PaperEvent => ExecFixtures.Of<T>(Engine);
         public StrategyRuntime Runtime(string id) => Engine.Runtimes.Single(r => r.StrategyId == id);
         public string[] Ledger() => Engine.Events.Select(e => $"{e.Kind} {EventSerializer.Serialize(e)}").ToArray();
@@ -192,6 +195,79 @@ public class IntegrityRecoveryTests
         for (var i = 1; i <= 400 && s.Of<ExitFilled>().Count == 0; i++) s.Tick(27, 0, at: close.AddSeconds(i));
         Assert.Single(s.Of<ExitFilled>());
         Assert.Equal(PositionState.Closed, s.Runtime(Now).Positions().Single().State);
+    }
+
+    [Fact]
+    public void APartialProfitExit_StillWorks_InAContaminatedWindow()
+    {
+        var s = HoldingCall();
+        s.Bar(27, 0, Gap);
+        var now = End(27).AddSeconds(1);
+        s.Quote(now, 250, 251);                                         // far above every configured partial target
+        s.Quote(now.AddSeconds(1), 250, 251);
+        Assert.Single(s.Of<PartialExitRequested>());
+        Assert.Single(s.Of<PartialExitFilled>());
+        Assert.Equal(PositionState.Open, s.Runtime(Now).Positions().Single().State);
+    }
+
+    [Fact]
+    public void ASafetyFlatten_StillExits_InAContaminatedWindow_AndTheDailyLossLimitStillRecordsABreach()
+    {
+        var strategy = ExecFixtures.Strat(edit: o => o["risk"] = System.Text.Json.Nodes.JsonNode.Parse("""{ "maxDailyLoss": 100, "maxDailyTrades": 5, "onBreach": { "blockEntries": true, "liquidation": "ExitOpenPositions" } }"""));
+        var engine = ExecFixtures.Engine([strategy]);
+        MarketStateFrame? previous = null;
+        void Bar(int seq, double dir, double fut, IntegrityState mark)
+        {
+            var frame = ExecFixtures.Fr(seq, dir, fut);
+            engine.Step(ExecutionInput.FromFrame(frame, previous, ExecFixtures.Allowed) with { Integrity = mark });
+            previous = frame;
+        }
+
+        void Tick(int bar, double seconds, double bid)
+        {
+            var now = End(bar).AddSeconds(seconds);
+            engine.Step(new ExecutionInput(now, Day, 1, [new QuoteSnapshot("CE26000", bid, bid + 1, 650, 650, now.AddMilliseconds(-100), (long)(bar * 100 + seconds), bid)], null, [], SafetyState.Healthy, Integrity: IntegrityState.Clean));
+        }
+
+        for (var seq = 1; seq <= 4; seq++) Bar(seq, 0, 1, IntegrityState.Clean);
+        Bar(5, 10, 1, IntegrityState.Clean);
+        Tick(5, 1, 125);
+        Tick(5, 2, 125);
+        Assert.Single(ExecFixtures.Of<EntryFilled>(engine));
+        Bar(6, 0, -60, Gap);                                            // the discretionary exit condition holds, but the window is contaminated
+        Assert.Empty(ExecFixtures.Of<ExitRequested>(engine));
+        Tick(6, 1, 60);                                                  // the loss is only unrealized: the daily limit counts realized loss
+        var flatten = new SafetyState("x", "x", "x");
+        engine.Step(new ExecutionInput(End(6).AddSeconds(2), Day, 1, [new QuoteSnapshot("CE26000", 60, 61, 650, 650, End(6).AddSeconds(1.9), 700, 60)], null, [], flatten, Integrity: IntegrityState.Clean));
+        Tick(6, 3, 60);
+        Assert.Single(ExecFixtures.Of<ExitFilled>(engine));
+        Assert.Single(ExecFixtures.Of<RiskBreached>(engine));
+    }
+
+    [Fact]
+    public void APendingProtectiveExit_SurvivesAJournalReplay_AndFillsAfterwards()
+    {
+        var s = HoldingCall();
+        s.Bar(27, 0, Gap);
+        var why = SafetyState.InterruptionPrefix + " the protective limit of 30 s";
+        s.Tick(27, 40, ageMs: 40_000, safety: new SafetyState(why, why, why));
+        Assert.Equal(PositionState.ExitPending, s.Runtime(Now).Positions().Single().State);
+
+        var replay = new PaperEngine([ObserverFreshnessCoordinatorTests.Shipped(Now)], ExecFixtures.Options());
+        MarketStateFrame? previous = null;
+        foreach (var input in s.Inputs)
+        {
+            var back = JournaledInput.Deserialize(JournaledInput.Serialize(input)).ToInput(previous);
+            replay.Step(back);
+            previous = back.Frame ?? previous;
+        }
+
+        var runtime = replay.Runtimes.Single();
+        Assert.Equal(PositionState.ExitPending, runtime.Positions().Single().State);
+        Assert.Equal(s.Runtime(Now).Recovery, runtime.Recovery);
+        var now = End(27).AddSeconds(60);
+        replay.Step(new ExecutionInput(now, Day, 1, [new QuoteSnapshot("CE26000", 125, 126, 650, 650, now.AddMilliseconds(-100), 99_999, 125)], null, [], SafetyState.Healthy, Integrity: IntegrityState.Clean));
+        Assert.Equal(why, Assert.Single(ExecFixtures.Of<ExitFilled>(replay)).Detail);
     }
 
     [Fact]

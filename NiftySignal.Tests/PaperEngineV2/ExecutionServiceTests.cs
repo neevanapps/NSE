@@ -331,7 +331,6 @@ public class ExecutionServicePostgresTests
 
         public Task<IntegrityRead> ReadIntegrityAsync(V2SessionInfo session, DateTimeOffset? historyFrom, CancellationToken ct)
         {
-            if (IntegrityFails) throw new InvalidOperationException("the stored feed is unreadable");
             HistoryReads.Add(historyFrom);
             var receipts = new List<TickReceipt>();
             var from = historyFrom ?? _heard ?? _now;
@@ -344,6 +343,8 @@ public class ExecutionServicePostgresTests
             }
 
             _heard = _now;
+            if (IntegrityFails)      // as the database feed behaves when a query fails: the receipts already read still arrive
+                return Task.FromResult(new IntegrityRead(receipts, [], ThroughTickId, historyFrom is null, "the recorded disconnections cannot be read"));
             return Task.FromResult(new IntegrityRead(receipts, Disconnects.ToList(), ThroughTickId));
         }
 

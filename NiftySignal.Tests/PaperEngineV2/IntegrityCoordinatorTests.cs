@@ -83,6 +83,37 @@ public class IntegrityCoordinatorTests
         Assert.Contains("unknown", c.Snapshot!.EntryBlock);
         Assert.Empty(c.Engine!.Events.OfType<EntryOrderPlaced>());
         Assert.True(Runtime(c).Recovery.CleanBarsRequired > 0);
+        Assert.Null(c.Snapshot.Flatten);                              // ticks are flowing: an unreadable query is not a silent feed
+    }
+
+    [PostgresFact]
+    public async Task ARecordedDisconnection_BlocksAndProtects_WithoutAnyTick_AndThePendingExitSurvivesARestart()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (first, _) = rig.New();
+        await rig.HoldAsync(first);
+        rig.Feed.Disconnects.Add(new FeedDisconnect(1, rig.Clock.Now, null));
+        rig.Advance(1);
+        await rig.CycleAsync(first, quotes: false);
+        Assert.Contains("broker connection is down", first.Snapshot!.EntryBlock);
+        Assert.Empty(first.Engine!.Events.OfType<ExitRequested>());
+        for (var i = 0; i < 35; i++) { rig.Advance(1); await rig.CycleAsync(first, quotes: false); }
+        Assert.Single(first.Engine.Events.OfType<ExitRequested>());
+        Assert.Empty(first.Engine.Events.OfType<ExitFilled>());
+        await first.DisposeAsync();
+
+        var (second, _) = rig.New();
+        rig.Advance(1);
+        await rig.CycleAsync(second, quotes: false);
+        Assert.True(second.Snapshot!.Reconciled, string.Join("; ", second.Snapshot.Conditions));
+        Assert.Equal(PositionState.ExitPending, Runtime(second).Positions().Single().State);
+        rig.Feed.Disconnects[0] = rig.Feed.Disconnects[0] with { EndedAt = rig.Clock.Now };
+        rig.Advance(1);
+        await rig.CycleAsync(second);
+        rig.Advance(1);
+        await rig.CycleAsync(second);
+        Assert.Single(second.Engine!.Events.OfType<ExitFilled>());
+        Assert.Single(second.Engine.Events.OfType<ExitRequested>());
     }
 
     [PostgresFact]

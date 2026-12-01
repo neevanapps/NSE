@@ -20,6 +20,8 @@ namespace NiftySignal.ExecutionService;
 public sealed class DbExecutionFeed(Func<AdaptiveObserverDbContext> observerDb, Func<NiftySignalDbContext> sourceDb, ExecutionServiceOptions options, Microsoft.Extensions.Logging.ILogger? log = null) : IExecutionFeed
 {
     readonly FailureEpisode _sessionReads = new(log, TimeProvider.System, "Observer session read", "The Observer state is treated as unreadable: entries are blocked until it is read again.");
+    readonly FailureEpisode _gapReads = new(log, TimeProvider.System, "Recorded disconnection read", "Market-data integrity is unknown: entries are blocked until it is read again.");
+    readonly FailureEpisode _historyReads = new(log, TimeProvider.System, "Integrity tick history read", "Market-data integrity is unknown: entries are blocked until it is read again.");
     readonly InputSourceFrameFactory _frames = new(new DbFrameInputSource(observerDb, sourceDb, log));
     MarketStateFrameBuilder _builder = new();
     long _builderSession = -1;
@@ -116,25 +118,53 @@ public sealed class DbExecutionFeed(Func<AdaptiveObserverDbContext> observerDb, 
     {
         if (_tickSession != session.SessionId) throw new InvalidOperationException("the session's ticks have not been read yet");
         if (_futureToken is null) throw new InvalidOperationException("the session names no future instrument");
-        await using var db = sourceDb();
         var day = new DateTimeOffset(session.TradeDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(5.5)).ToUniversalTime();
-        var disconnects = await db.DataGaps.AsNoTracking().Where(g => g.StartedAt >= day).OrderBy(g => g.Id).Select(g => new FeedDisconnect(g.Id, g.StartedAt, g.EndedAt)).ToListAsync(ct);
+        var next = day.AddDays(1);
+        IReadOnlyList<FeedDisconnect> disconnects = [];
+        string? problem = null;
+        try
+        {
+            // only the three columns the gate needs (the role is granted exactly these)
+            await using var db = sourceDb();
+            disconnects = await db.DataGaps.AsNoTracking().Where(g => g.StartedAt >= day && g.StartedAt < next).OrderBy(g => g.Id).Select(g => new FeedDisconnect(g.Id, g.StartedAt, g.EndedAt)).ToListAsync(ct);
+            _gapReads.Succeeded();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _gapReads.Failed(ex, $"trade date {session.TradeDate:yyyy-MM-dd}");
+            problem = "the recorded disconnections cannot be read";
+        }
 
         var receipts = new List<TickReceipt>();
-        if (historyFrom is { } since)
+        // a rebuild is complete only with both the disconnections and the history: without the former the history is not queried, so a lasting failure never repeats the large read
+        var historyRead = historyFrom is null || problem is null;
+        if (historyFrom is { } since && problem is null)
         {
-            var from = since.ToUniversalTime();
-            var floor = from - HistoryExchangeMargin;       // the index is on (token, exchange time); a tick received after `from` may carry a somewhat older exchange time
-            var tokens = session.LotSizes.Keys.Append(_futureToken).ToList();
-            var upper = _cursor;
-            await foreach (var t in db.Ticks.AsNoTracking().Where(t => tokens.Contains(t.Token) && t.ExchangeTimestamp >= floor && t.ReceivedAt >= from && t.Id <= upper)
-                               .OrderBy(t => t.Id).Select(t => new { t.Token, t.ReceivedAt }).AsAsyncEnumerable().WithCancellation(ct))
-                receipts.Add(new TickReceipt(t.Token, t.ReceivedAt, t.Token == _futureToken));
+            try
+            {
+                // read once per start or rebuild. No ordering: the gate sorts, and an ORDER BY on the id would invite a walk of the whole table instead of the (token, exchange time) index
+                await using var db = sourceDb();
+                var from = since.ToUniversalTime();
+                var floor = from - HistoryExchangeMargin;       // a tick received after `from` may carry a somewhat older exchange time
+                var tokens = session.LotSizes.Keys.Append(_futureToken).ToList();
+                var upper = _cursor;
+                await foreach (var t in db.Ticks.AsNoTracking().Where(t => tokens.Contains(t.Token) && t.ExchangeTimestamp >= floor && t.ExchangeTimestamp < next && t.ReceivedAt >= from && t.Id <= upper)
+                                   .Select(t => new { t.Token, t.ReceivedAt }).AsAsyncEnumerable().WithCancellation(ct))
+                    receipts.Add(new TickReceipt(t.Token, t.ReceivedAt, t.Token == _futureToken));
+                _historyReads.Succeeded();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _historyReads.Failed(ex, $"session {session.SessionId} from {since:O}");
+                receipts.Clear();
+                historyRead = false;
+                problem = "the stored tick history cannot be read";
+            }
         }
 
         receipts.AddRange(_receipts);
         _receipts.Clear();
-        return new IntegrityRead(receipts, disconnects, _cursor);
+        return new IntegrityRead(receipts, disconnects, _cursor, historyRead, problem);
     }
 
     static async Task<IReadOnlyList<(string Token, ObserverRawTick Tick)>> ProjectAsync(IQueryable<NiftySignal.Domain.Entities.Tick> query, CancellationToken ct)

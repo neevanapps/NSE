@@ -68,7 +68,10 @@ public sealed class ExecutionCoordinator(
     static readonly TimeOnly SessionOpen = new(9, 15);
     readonly FeedIntegrityGate _integrity = new(options, clock);
     long? _integritySession;
+    static readonly TimeSpan HistoryMargin = TimeSpan.FromSeconds(60), HistoryRetry = TimeSpan.FromSeconds(5);
     DateTimeOffset? _historyFrom;                    // set until the stored history has been read once
+    DateTimeOffset _historyRetryAt;                  // a failed history read is not repeated on every cycle
+    string? _historyProblem, _integrityProblem;
     long _integrityThrough;                          // stored ticks read up to this id: a bar built from newer ticks waits
     readonly List<(long SessionId, int BarSeq, DateTimeOffset Start, DateTimeOffset End, string[] Tokens)> _journaled = [];    // bars replayed by the last rebuild
     bool _journalUnmarked;                           // the replayed journal holds a bar without an integrity mark
@@ -269,7 +272,7 @@ public sealed class ExecutionCoordinator(
         _day = today; _engine = null; _session = null; _board = null; _boardSession = null; _vix = null; _marketDataAt = null; _notLiveSince = null;
         _quotes.Clear(); _averages.Clear(); _exitSince.Clear();
         _unassembledBar = _unacceptedBar = 0; _decisions.Reset();
-        _integritySession = null; _integrityThrough = 0; _earlier = null; _lastBar = null; _integrityText = null; _journaled.Clear(); _journalUnmarked = false;
+        _integritySession = null; _integrityThrough = 0; _earlier = null; _lastBar = null; _integrityText = null; _integrityProblem = null; _journaled.Clear(); _journalUnmarked = false;
         ResetProgress();
     }
 
@@ -280,36 +283,58 @@ public sealed class ExecutionCoordinator(
 
     /// <summary>
     /// Feeds the gate with the raw receive times and the recorded disconnections. The first read after a start or a rebuild goes back far enough to judge every bar not yet judged: to the session open when the
-    /// journal is empty or holds unmarked bars, otherwise to the start of the last journaled bar. A failure leaves integrity UNKNOWN (entries blocked, bars marked), never healthy.
+    /// journal is empty or holds unmarked bars, otherwise to shortly before the start of the last journaled bar. Anything that cannot be read leaves integrity UNKNOWN (entries blocked, bars marked), never
+    /// healthy; receive times already read still reach the gate, so a failing query is not mistaken for a silent feed.
     /// </summary>
     async Task ReadIntegrityAsync(V2SessionInfo session, CancellationToken ct)
     {
+        var now = clock.GetUtcNow();
         if (_integritySession != session.SessionId)
         {
             var open = new DateTimeOffset(session.TradeDate.ToDateTime(SessionOpen), Ist).ToUniversalTime();
             var last = _journaled.LastOrDefault(b => b.SessionId == session.SessionId);
-            _historyFrom = !_journalUnmarked && last.BarSeq > 0 && last.Start > open ? last.Start : open;
+            _historyFrom = !_journalUnmarked && last.BarSeq > 0 && last.Start - HistoryMargin > open ? last.Start - HistoryMargin : open;
             _integrity.Reset(_historyFrom.Value);
-            _integritySession = session.SessionId; _integrityThrough = 0; _earlier = null;
+            _integritySession = session.SessionId; _integrityThrough = 0; _earlier = null; _historyRetryAt = default; _historyProblem = null;
         }
 
         try
         {
-            var read = await feed.ReadIntegrityAsync(session, _historyFrom, ct);
-            _integrity.Known();
+            var asked = _historyFrom is not null && now >= _historyRetryAt ? _historyFrom : null;
+            var read = await feed.ReadIntegrityAsync(session, asked, ct);
+            if (asked is { } requested)
+            {
+                if (read.HistoryRead) { _integrity.Reset(requested); _historyFrom = null; _historyProblem = null; }      // what was seen while waiting is part of the history: judge it afresh, in order
+                else { _historyRetryAt = now + HistoryRetry; _historyProblem = read.Problem ?? "the stored tick history cannot be read"; }
+            }
+
             _integrity.Observe(read.Receipts, read.Disconnects);
             _integrityThrough = read.ThroughTickId;
-            if (_historyFrom is not { } from) return;
-            _historyFrom = null;
+            SetIntegrityProblem(session, _historyFrom is not null ? _historyProblem ?? "the stored tick history has not been read" : read.Problem);
+            if (asked is not { } from || !read.HistoryRead) return;
             // bars already evaluated before the restart, judged again from the stored data
-            foreach (var b in _journaled.Where(b => b.SessionId == session.SessionId && b.End > from))
+            var opened = from == new DateTimeOffset(session.TradeDate.ToDateTime(SessionOpen), Ist).ToUniversalTime();
+            var judged = opened ? from : from + HistoryMargin;           // the margin before the first judged bar only supplies the gap's beginning
+            foreach (var b in _journaled.Where(b => b.SessionId == session.SessionId && b.End > judged))
                 if (_integrity.ContaminationOf(b.Start, b.End, b.Tokens) is { } why) Earlier(b.BarSeq, why);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            if (_integrity.IsKnown) log?.LogError(ex, "Market-data integrity cannot be established for session {SessionId}: entries stay blocked.", session.SessionId);
-            _integrity.Unknown("the stored feed data cannot be read");
+            if (_integrityProblem is null) log?.LogError(ex, "Market-data integrity cannot be established for session {SessionId}.", session.SessionId);
+            SetIntegrityProblem(session, "the stored feed data cannot be read");
         }
+    }
+
+    void SetIntegrityProblem(V2SessionInfo session, string? problem)
+    {
+        if (problem is null) _integrity.Known();
+        else
+        {
+            _integrity.Unknown(problem);
+            if (_integrityProblem != problem) log?.LogError("Market-data integrity is unknown for session {SessionId}: {Problem}. Entries stay blocked; exits continue.", session.SessionId, problem);
+        }
+
+        _integrityProblem = problem;
     }
 
     void Earlier(int bar, string cause)

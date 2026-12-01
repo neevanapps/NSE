@@ -12,8 +12,12 @@ public sealed record FeedTick(string Token, CleanObserverTick Tick, bool IsVix, 
 
 public sealed record PublishedBar(int BarSeq, bool Verified, string? UnverifiedReason);
 
-/// <summary>The raw material of the integrity gate. <see cref="ThroughTickId"/>: every stored tick up to this id has been read, so a bar built from newer ticks must wait for the next cycle.</summary>
-public sealed record IntegrityRead(IReadOnlyList<TickReceipt> Receipts, IReadOnlyList<FeedDisconnect> Disconnects, long ThroughTickId);
+/// <summary>
+/// The raw material of the integrity gate. <see cref="ThroughTickId"/>: every stored tick up to this id has been read, so a bar built from newer ticks must wait for the next cycle.
+/// <see cref="Problem"/>: a stored read failed, so integrity is unknown; the receipts already read are still delivered, so a failed query is never mistaken for a silent feed.
+/// <see cref="HistoryRead"/> is false when the history asked for was not read (its query failed, or the disconnections could not be read).
+/// </summary>
+public sealed record IntegrityRead(IReadOnlyList<TickReceipt> Receipts, IReadOnlyList<FeedDisconnect> Disconnects, long ThroughTickId, bool HistoryRead = true, string? Problem = null);
 
 /// <summary>Everything the execution service reads from other processes' data. Read-only; nothing here is written by the service.</summary>
 public interface IExecutionFeed
