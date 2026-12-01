@@ -7,7 +7,7 @@ namespace NiftySignal.Dashboard.Services;
 
 public sealed class AdaptiveScreenshotWorker(IDbContextFactory<AdaptiveObserverDbContext> factory,
     AdaptiveScreenshotProcessor processor, IOptions<AdaptiveScreenshotOptions> options,
-    IOptions<TelegramOptions> telegram, IHostApplicationLifetime lifetime, ILogger<AdaptiveScreenshotWorker> logger, PaperLiveDataService? paper = null) : BackgroundService
+    IOptions<TelegramOptions> telegram, IHostApplicationLifetime lifetime, ILogger<AdaptiveScreenshotWorker> logger, PaperLiveDataService? paper = null, ScreenshotCycleState? cycle = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -43,6 +43,7 @@ public sealed class AdaptiveScreenshotWorker(IDbContextFactory<AdaptiveObserverD
                                     throw;
                                 }
                             } : null);
+                        cycle?.Scheduled(now);
                         await processor.ProcessOneAsync(db, now, stoppingToken);
                     }
                     finally { await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_unlock(73063005)", CancellationToken.None); }

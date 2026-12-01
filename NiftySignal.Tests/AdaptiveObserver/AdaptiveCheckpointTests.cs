@@ -25,7 +25,7 @@ namespace NiftySignal.Tests.AdaptiveObserver;
 /// interruption. Synthetic data with split volume bars, a moving ATM strike, active Top-5 depth on the future and the options, duplicates and receive-order disorder; in-memory databases.
 /// </summary>
 [Collection("adaptive-postgres")]
-public sealed class AdaptiveCheckpointTests
+public sealed partial class AdaptiveCheckpointTests
 {
     static readonly DateOnly Day = new(2026, 9, 25);
     static readonly DateOnly Expiry = Day.AddDays(4);

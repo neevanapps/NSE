@@ -142,6 +142,13 @@ try
     builder.Services.Configure<DashboardPushOptions>(builder.Configuration.GetSection(DashboardPushOptions.SectionName));
     builder.Services.AddSingleton<DashboardPushClient>();
 
+    // Automatic end-of-session shutdown (off by default). Not offered while this process also runs the Observer or a paper path: their completion is not checked here.
+    var shutdown = SessionShutdownOptions.Bind(k => builder.Configuration[$"{SessionShutdownOptions.SectionName}:{k}"], new TimeOnly(15, 35));
+    if (shutdown.Enabled && (observerInHost || NiftySignal.Trading.Live.PaperLiveOptions.Bind(builder.Configuration).AnyNpt1Enabled))
+        throw new InvalidOperationException($"{SessionShutdownOptions.SectionName}:Enabled needs the Observer in its own process and no in-Host paper stream.");
+    shutdown.RemoveOwnMarker(SessionMarkers.Host, TimeProvider.System);
+    builder.Services.AddHostSessionShutdown(shutdown);
+
     builder.Services.AddHostedService<MarketDataIngestionWorker>();
 
     // Phase G of docs/LIVE_PARITY_PLAN.md (perf fix): Singleton, owned exclusively by

@@ -900,10 +900,41 @@ public sealed class AdaptiveSupplementalPersistence(ILogger<AdaptiveSupplemental
         return false;
     }
 
+    /// <summary>
+    /// Retries everything queued for a session. Live processing retries the queues only when another bar completes; after the last bar of a session this is the way to finish them (end-of-session shutdown).
+    /// </summary>
+    public async Task RetryQueuedAsync(AdaptiveObserverDbContext db, long sessionId, CancellationToken ct)
+    {
+        await Drain(_strikeRetry, PersistOrVerifyStrikesAsync);
+        await Drain(_closeAtmRetry, PersistOrVerifyCloseAtmAsync);
+        await Drain(_depth5Retry, PersistOrVerifyFuturesDepth5Async);
+        await Drain(_optionsDepth5Retry, PersistOrVerifyOptionsDepth5Async);
+
+        async Task Drain(Dictionary<(long Session, int Bar), AdaptiveCompletedBarPackage> queue,
+            Func<AdaptiveObserverDbContext, long, AdaptiveCompletedBarPackage, CancellationToken, Task<SupplementalOutcome>> persist)
+        {
+            AdaptiveCompletedBarPackage[] queued;
+            lock (queue) queued = queue.Where(x => x.Key.Session == sessionId).OrderBy(x => x.Key.Bar).Select(x => x.Value).ToArray();
+            foreach (var package in queued)
+                if (await persist(db, sessionId, package, ct) != SupplementalOutcome.Failed)
+                {
+                    lock (queue) queue.Remove((sessionId, package.FutureBar.BarSeq));
+                    Settled(queue, sessionId, package.FutureBar.BarSeq);
+                }
+        }
+    }
+
     readonly Dictionary<(long Session, int Bar), AdaptiveCompletedBarPackage> _strikeRetry = new();
     readonly Dictionary<(long Session, int Bar), AdaptiveCompletedBarPackage> _closeAtmRetry = new();
     readonly Dictionary<(long Session, int Bar), AdaptiveCompletedBarPackage> _depth5Retry = new();
     readonly Dictionary<(long Session, int Bar), AdaptiveCompletedBarPackage> _optionsDepth5Retry = new();
+    // bars pushed out of a full retry queue: nothing retries them in this process, so they stay unverified until a replay persists them
+    readonly HashSet<(object Queue, long Session, int Bar)> _dropped = new();
+
+    /// <summary>Verifications of a session that overflowed a retry queue and have not succeeded since.</summary>
+    public int DroppedRetryCount(long sessionId) { lock (_dropped) return _dropped.Count(x => x.Session == sessionId); }
+
+    void Settled(object queue, long sessionId, int barSeq) { lock (_dropped) _dropped.Remove((queue, sessionId, barSeq)); }
 
     /// <summary>Number of bars whose options depth5 rows/attestation are still queued for retry (independent of every other queue).</summary>
     public int PendingOptionsDepth5RetryCount { get { lock (_optionsDepth5Retry) return _optionsDepth5Retry.Count; } }
@@ -929,7 +960,10 @@ public sealed class AdaptiveSupplementalPersistence(ILogger<AdaptiveSupplemental
         foreach (var e in earlier)
         {
             if (await persist(db, sessionId, e, ct) != SupplementalOutcome.Failed)
+            {
                 lock (queue) queue.Remove((sessionId, e.FutureBar.BarSeq));
+                Settled(queue, sessionId, e.FutureBar.BarSeq);
+            }
         }
 
         var outcome = await persist(db, sessionId, package, ct);
@@ -942,12 +976,14 @@ public sealed class AdaptiveSupplementalPersistence(ILogger<AdaptiveSupplemental
                 {
                     var oldest = queue.Keys.OrderBy(k => k.Bar).First();
                     queue.Remove(oldest);
+                    lock (_dropped) _dropped.Add((queue, oldest.Session, oldest.Bar));
                     logger.LogError("Retry queue overflow ({What}): dropped bar {BarSeq} of session {SessionId}; it stays withheld/unavailable until restart recovery re-verifies it", what, oldest.Bar, oldest.Session);
                 }
             }
             else
             {
                 queue.Remove(key);
+                Settled(queue, sessionId, key.BarSeq);
             }
         }
     }

@@ -183,6 +183,41 @@ public sealed class ExecutionCoordinator(
             _session?.SessionId, _consumer?.Status.LastBarSeq, _reconciled, safety.EntryBlock, safety.Flatten, engine.Statuses(), engine.Runtimes.SelectMany(r => r.Positions()).ToList(), conditions.Values.ToArray()), ct);
     }
 
+    /// <summary>
+    /// What still keeps today's session from being complete for the automatic shutdown; empty only when entries are closed, nothing is open or pending and a fresh reconciliation of the stored ledger is clean.
+    /// Read only: it neither steps the engine nor writes. Called by the service loop between cycles.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> SessionCompletionBlockersAsync(CancellationToken ct)
+    {
+        if (_ownership is null) return ["this instance does not hold the paper ledger"];
+        if (_engine is not { } engine) return ["the execution state is not rebuilt"];
+        var ist = (clock.GetUtcNow() + Ist).DateTime;
+        if (_day != DateOnly.FromDateTime(ist) || _session is null) return ["there is no Observer session for today"];
+        var blockers = new List<string>();
+        var time = TimeOnly.FromDateTime(ist);
+        if (time < options.Times.EntryCutoff || time < options.Times.LiquidationDeadline) blockers.Add("the entry and liquidation window is not over");
+        if (!_reconciled) blockers.Add($"the ledger is not reconciled ({_reconcileDetail})");
+        foreach (var p in engine.Runtimes.SelectMany(r => r.Positions()).Where(p => p.State != PositionState.Closed))
+            blockers.Add($"{p.StrategyId}: position {p.State}, {p.RemainingQuantity} {p.Token} not exited");
+        foreach (var s in engine.Statuses().Where(s => s.Pending is not null))
+            blockers.Add($"{s.StrategyId}: pending entry {(s.Pending!.OrderPlaced ? "order" : "intent")}");
+        if (_earlierDayOutstanding is { } earlier) blockers.Add(earlier);
+        if (blockers.Count > 0) return blockers;
+
+        try
+        {
+            var from = new DateTimeOffset(_day.ToDateTime(TimeOnly.MinValue), Ist).ToUniversalTime();
+            var report = await LedgerReconciler.ReconcileAsync(engine.Events, new PostgresEventStore(db), from, from.AddDays(1), ct);
+            if (!report.Clean) blockers.Add($"the stored ledger differs from the engine (missing {report.MissingInStore}, extra {report.ExtraInStore}, different {report.Different})");
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            blockers.Add($"the stored ledger cannot be verified ({ex.GetType().Name})");
+        }
+
+        return blockers;
+    }
+
     async Task<bool> TakeOwnershipAsync(CancellationToken ct)
     {
         var verdict = await V2SchemaCheck.CheckAsync(db, ct);

@@ -32,7 +32,8 @@ public sealed class MarketDataIngestionWorker(
     IOptionsMonitor<PricingOptions> pricingOptions,
     IOptions<MarketDataCollectionOptions> collectionOptions,
     ILogger<MarketDataIngestionWorker> logger,
-    FlatTradeConnectivity? connectivity = null) : BackgroundService
+    FlatTradeConnectivity? connectivity = null,
+    HostSessionProgress? sessionProgress = null) : BackgroundService
 {
     static readonly TimeSpan IstOffset = TimeSpan.FromHours(5.5);
     const int FlushBatchSize = 200;
@@ -72,6 +73,8 @@ public sealed class MarketDataIngestionWorker(
     // (unbounded) rather than being lost while a cadence tick briefly holds it.
     readonly SemaphoreSlim _engineSync = new(1, 1);
     LiveFeatureEngine? _engine;
+
+    internal SemaphoreSlim EngineSync => _engineSync;
 
     /// <summary>
     /// Token -> Underlying for today's whole resolved universe (NIFTY + SENSEX + BANKNIFTY),
@@ -249,12 +252,18 @@ public sealed class MarketDataIngestionWorker(
         var sampleLoop = RunSampleLoopAsync(feedCts.Token);
         var pendingSubscriptionLoop = RunPendingSubscriptionLoopAsync(tickSource, asOfDate, feedCts.Token);
         var monitoringLoop = RunMonitoringLoopAsync(asOfDate, feedCts.Token);
-        await RunTickLoopAsync(tickSource, feedCts.Token);
+        var allTicksStored = await RunTickLoopAsync(tickSource, feedCts.Token, stoppingToken);
         await cadenceLoop;
         await sampleLoop;
         await pendingSubscriptionLoop;
         await monitoringLoop;
         await closeWatchdog;
+        // only the end reached through the market close counts; a service stop cancels the same feed token
+        if (allTicksStored && !stoppingToken.IsCancellationRequested && TimeOnly.FromDateTime(DateTimeOffset.UtcNow.ToIst().DateTime) >= MarketHardClose)
+        {
+            sessionProgress?.CollectionCompleted(asOfDate);
+        }
+
         return true;
     }
 
@@ -351,16 +360,18 @@ public sealed class MarketDataIngestionWorker(
         }
     }
 
-    async Task RunTickLoopAsync(FlatTradeTickSource tickSource, CancellationToken stoppingToken)
+    internal async Task<bool> RunTickLoopAsync(FlatTradeTickSource tickSource, CancellationToken stoppingToken, CancellationToken lifetimeToken)
     {
         var buffer = new List<Tick>(FlushBatchSize);
         var lastFlush = DateTimeOffset.UtcNow;
         var ingestion = new TickIngestionDiagnostics();
+        Tick? inHand = null;            // taken from the feed and not yet buffered
 
         try
         {
             await foreach (var tick in tickSource.ReadTicksAsync(stoppingToken))
             {
+                inHand = tick;
                 try
                 {
                     var waitingFrom = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -389,10 +400,12 @@ public sealed class MarketDataIngestionWorker(
                     _tickCountByUnderlyingSinceReport.AddOrUpdate(underlying, 1, static (_, count) => count + 1);
 
                     buffer.Add(tick);
+                    inHand = null;
                     if (buffer.Count >= FlushBatchSize || DateTimeOffset.UtcNow - lastFlush >= FlushInterval)
                     {
                         var writeStarted = DateTimeOffset.UtcNow;
-                        await FlushAsync(buffer, stoppingToken);
+                        // the service's token, not the feed's: the market close never interrupts a write that is under way (an interrupted write may have committed)
+                        await FlushAsync(buffer, lifetimeToken);
                         if (ingestion.Flushed(buffer.Count, buffer[0].ReceivedAt, writeStarted, DateTimeOffset.UtcNow) is { } slow)
                             logger.LogWarning("Ingestion diagnostic: {Flushes}.", slow);
                         buffer.Clear();
@@ -407,12 +420,22 @@ public sealed class MarketDataIngestionWorker(
                     // bad score cadence); ticks already in `buffer` from earlier in this batch are
                     // deliberately left there, not cleared, so they're retried on the next
                     // successful flush instead of lost.
+                    inHand = null;
                     logger.LogError(ex, "Tick processing failed for {Token} -- continuing with the next tick", tick.Token);
                 }
             }
         }
         catch (OperationCanceledException)
         {
+        }
+
+        // The market close (the feed token is cancelled, the service is not stopping): the feed is disconnected and every tick it had received is committed,
+        // retried until it succeeds, before the day ends. This does not depend on automatic shutdown.
+        if (!lifetimeToken.IsCancellationRequested)
+        {
+            if (inHand is not null && stoppingToken.IsCancellationRequested) buffer.Add(inHand);     // interrupted by the close itself
+            buffer.AddRange(await tickSource.DisconnectAndDrainAsync());
+            return await StoreSessionRemainderAsync(buffer, lifetimeToken);
         }
 
         if (buffer.Count > 0)
@@ -441,6 +464,55 @@ public sealed class MarketDataIngestionWorker(
                 logger.LogError(ex, "Final flush of {Count} buffered ticks failed during shutdown", buffer.Count);
             }
         }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Commits what is left at the end of a session, through the same <see cref="FlushAsync"/> as during it. True only when everything is stored; false when the service is stopped first.
+    /// </summary>
+    internal Task<bool> StoreSessionRemainderAsync(List<Tick> remaining, CancellationToken lifetimeToken, TimeSpan? retryDelay = null)
+    {
+        var failed = false;
+        return (sessionProgress ?? new HostSessionProgress(false)).StoreRemainingAsync(remaining, async (batch, ct) =>
+        {
+            try
+            {
+                if (failed)
+                {
+                    // A failed attempt may still have committed (the reply was lost). One write is one transaction, so its last tick tells whether the batch is stored.
+                    if (await IsStoredAsync(batch[^1], ct))
+                    {
+                        sessionProgress?.Stored(batch.Count);
+                        failed = false;
+                        return;
+                    }
+
+                    foreach (var tick in batch) tick.Id = 0;
+                }
+
+                await FlushAsync(batch, ct);
+                failed = false;
+            }
+            catch (Exception ex)
+            {
+                if (!failed)
+                {
+                    await telegram.SendAsync(NotificationCategory.LivePipelineError,
+                        $"NiftySignal: {batch.Count} ticks of the closed session could not be stored ({ex.GetType().Name}); the Host keeps retrying. Do not stop it.", lifetimeToken);
+                }
+
+                failed = true;
+                throw;
+            }
+        }, logger, lifetimeToken, retryDelay);
+    }
+
+    async Task<bool> IsStoredAsync(Tick tick, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<NiftySignalDbContext>();
+        return await db.Ticks.AsNoTracking().AnyAsync(t => t.Token == tick.Token && t.ReceivedAt == tick.ReceivedAt && t.ExchangeTimestamp == tick.ExchangeTimestamp, ct);
     }
 
     async Task RunScoreCadenceLoopAsync(CancellationToken stoppingToken)
@@ -997,6 +1069,7 @@ public sealed class MarketDataIngestionWorker(
         var sw = System.Diagnostics.Stopwatch.StartNew();
         await db.SaveChangesAsync(ct);
         sw.Stop();
+        sessionProgress?.Stored(buffer.Count);
 
         lock (_flushStatsSync)
         {

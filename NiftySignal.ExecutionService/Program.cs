@@ -28,8 +28,14 @@ try
     builder.Services.AddHttpClient<ITelegramTextSender, TelegramTextSender>(c => c.Timeout = TimeSpan.FromSeconds(10));
     builder.Services.AddSingleton(TimeProvider.System);
     builder.Services.AddSingleton(ExecutionServiceOptions.Bind(builder.Configuration));
-    builder.Services.AddHostedService<ExecutionWorker>();
+    var shutdown = SessionShutdownOptions.Bind(k => builder.Configuration[$"{SessionShutdownOptions.SectionName}:{k}"], new TimeOnly(15, 25));
+    shutdown.RemoveOwnMarker(SessionMarkers.Execution, TimeProvider.System);
+    builder.Services.AddExecutionService(shutdown);
     await builder.Build().RunAsync();
+}
+catch (OperationCanceledException)
+{
+    // a service stop that arrives while the host is still shutting down: not a failure, so no exit code that would restart the service
 }
 catch (Exception ex)
 {

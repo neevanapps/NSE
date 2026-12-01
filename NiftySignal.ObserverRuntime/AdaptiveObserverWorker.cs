@@ -1,6 +1,8 @@
+using Microsoft.EntityFrameworkCore;
 using NiftySignal.AdaptiveObserver;
 using System.Diagnostics;
 using NiftySignal.AdaptiveObserverData;
+using NiftySignal.Domain;
 using NiftySignal.Persistence;
 
 namespace NiftySignal.Host;
@@ -26,7 +28,8 @@ public sealed class AdaptiveObserverWorker(
     Microsoft.Extensions.Options.IOptions<AdaptiveRecoveryOptions>? recoveryOptions = null,
     TimeProvider? clock = null,
     AdaptiveCheckpointStore? checkpoints = null,
-    IObserverOwnership? ownership = null) : BackgroundService
+    IObserverOwnership? ownership = null,
+    SessionShutdownGate? shutdown = null) : BackgroundService
 {
     readonly IAdaptiveLiveSink[] _sinks = sinks?.ToArray() ?? [];
     readonly AdaptiveRecoveryOptions _recoveryOptions = recoveryOptions?.Value ?? new AdaptiveRecoveryOptions();
@@ -123,6 +126,8 @@ public sealed class AdaptiveObserverWorker(
         {
             try
             {
+                var endsOwnSession = shutdown?.Observe() == true;
+
                 // One writer: without the ownership nothing is processed, and state built while it was held is discarded.
                 if (ownership is not null && !await ownership.EnsureAsync(stoppingToken))
                 {
@@ -137,8 +142,23 @@ public sealed class AdaptiveObserverWorker(
                 var time = TimeOnly.FromDateTime(nowIst.DateTime);
                 var weekday = nowIst.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday);
 
+                // With automatic shutdown on, today's session is not closed while the Host has not confirmed that it stores no more ticks, however late this process was started.
+                var awaitsHost = HostConfirmationOutstanding(day, weekday, time);
+                if (endsOwnSession && weekday && time >= MarketHardClose && await EndSessionForShutdownAsync(day, nowUtc, stoppingToken))
+                {
+                    await DelayAsync(PollInterval, stoppingToken);
+                    continue;
+                }
+
                 if (!IsLiveMarketWindow(weekday, time))
                 {
+                    if (awaitsHost && _live?.Context.Session.TradeDate == day)
+                    {
+                        await PollLiveAsync(_live, nowUtc, stoppingToken);
+                        await DelayAsync(PollInterval, stoppingToken);
+                        continue;
+                    }
+
                     if (_live is not null && time >= MarketHardClose)
                     {
                         await CloseCurrentSessionAsync(_live, stoppingToken);
@@ -154,7 +174,7 @@ public sealed class AdaptiveObserverWorker(
                     // Not preemptible: once started a slow reconstruction cannot notice 09:15, so it never starts on weekday mornings.
                     if (ShouldRunEndedSessionRecovery(weekday, time))
                     {
-                        await FinalizeEndedSessionsAsync(day, time >= MarketHardClose, stoppingToken);
+                        await FinalizeEndedSessionsAsync(day, time >= MarketHardClose && !awaitsHost, stoppingToken);
                     }
 
                     await DelayAsync(OutsideMarketPoll, stoppingToken);
@@ -198,6 +218,11 @@ public sealed class AdaptiveObserverWorker(
             }
         }
     }
+
+    /// <summary>Automatic shutdown is on, today's close time has passed and the Host's completion marker is not there. False with the feature off: the close is then as before.</summary>
+    internal bool HostConfirmationOutstanding(DateOnly day, bool weekday, TimeOnly time) =>
+        shutdown is { Options.Enabled: true } && weekday && time >= MarketHardClose
+        && SessionMarkers.Read(shutdown.Options.MarkerDirectory, SessionMarkers.Host, day) is null;
 
     /// <summary>
     /// True on a weekday in [09:15, 15:35) IST. Ended-session recovery runs only when this is false (pre-market, at/after the hard close,
@@ -546,14 +571,9 @@ public sealed class AdaptiveObserverWorker(
         if (checkpoints is null || live.CheckpointIdentity is not { } identity || !checkpoints.IsDue()) return;
         if (live.PaperVerifiedCapBeforeBar is not null || live.RecoveredBarsUnpublished || live.UnpublishedBars.Count > 0 || !live.Depth5Healthy || !live.OptionsDepth5Healthy || !live.AnchorStored && live.Engine.SelfAnchorAttempted) return;
         if (supplemental.PendingStrikeRetryCount + supplemental.PendingCloseAtmRetryCount + supplemental.PendingDepth5RetryCount + supplemental.PendingOptionsDepth5RetryCount > 0) return;
-        static AdaptiveSourcePosition At(long cursor) => new(cursor, new Dictionary<string, long>(StringComparer.Ordinal));
-        await checkpoints.TrySaveAsync(observer, identity, new AdaptiveCheckpointState
-        {
-            SessionId = live.Context.Session.Id, Engine = live.Engine, Normalizer = live.Normalizer, Position = At(live.LastFetchedRawId), Unprocessed = live.Pending.ToList(),
-            LastProcessedAvailableAt = live.LastProcessedAvailableAt, LastProcessedTickId = live.LastProcessedTickId, TriggerBars = live.TriggerBars.ToList(),
-            Depth5Feed = live.Depth5Feed, Depth5Position = live.Depth5Feed is { } depth ? At(depth.LastFetchedId) : null,
-            OptionsDepth5Feed = live.OptionsDepth5Feed, OptionsDepth5Position = live.OptionsDepth5Feed is { } options ? At(options.LastFetchedId) : null,
-        }, ct);
+        // a bar dropped from a full retry queue is verified again only by a replay: no checkpoint may move past it
+        if (supplemental.DroppedRetryCount(live.Context.Session.Id) > 0) return;
+        await checkpoints.TrySaveAsync(observer, identity, CheckpointOf(live), ct);
     }
 
     async Task PollDepthAsync(NiftySignalDbContext source, LiveState live, DateTimeOffset? coverReceivedAt, CancellationToken ct)
@@ -636,7 +656,116 @@ public sealed class AdaptiveObserverWorker(
         }
     }
 
-    internal async Task CloseCurrentSessionAsync(LiveState live, CancellationToken ct)
+    /// <summary>
+    /// One step of the end of a session this process may stop itself after. Until the Host's marker exists the session stays live (polled and heartbeating); then the remaining work is finished, checked, the
+    /// session closed and the completion marker written. Anything outstanding keeps the service running; a failure is handled by the service loop as in live processing (state discarded and recovered).
+    /// False when there is no session of today to end: the loop then continues as it does after any close.
+    /// </summary>
+    internal async Task<bool> EndSessionForShutdownAsync(DateOnly day, DateTimeOffset nowUtc, CancellationToken ct)
+    {
+        if (shutdown!.Completed) return true;
+        if (_live is not null && _live.Context.Session.TradeDate != day) _live = null;
+        if (_live is null)
+        {
+            _live = await TryStartOrRecoverAsync(day, nowUtc, ct);
+            if (_live is null)
+            {
+                if (shutdown.IsDue()) shutdown.ReportBlocked(["there is no Observer session for today"]);
+                return false;
+            }
+
+            foreach (var sink in _sinks) sink.OnSessionStarted(_live);
+        }
+
+        var hostComplete = SessionMarkers.Read(shutdown.Options.MarkerDirectory, SessionMarkers.Host, day) is not null;
+        if (!hostComplete || !shutdown.IsDue())
+        {
+            await PollLiveAsync(_live, nowUtc, ct);
+            if (!hostComplete && shutdown.IsDue()) shutdown.ReportBlocked(["the Host has not confirmed that data collection is complete"]);
+            return true;
+        }
+
+        var blockers = await TryCompleteSessionAsync(_live, ct);
+        if (blockers.Count > 0)
+        {
+            shutdown.ReportBlocked(blockers);
+            return true;
+        }
+
+        var sessionId = _live.Context.Session.Id;
+        var bars = _live.Engine.FutureBars.LastOrDefault(x => x.IsComplete)?.BarSeq ?? 0;
+        // older unfinished sessions are repaired in this window as before; their outcome does not hold back today's completion
+        await FinalizeEndedSessionsAsync(day, includeToday: false, ct);
+        if (shutdown.Complete($"session {sessionId} closed, {bars} completed bar(s)")) _live = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Processes every committed source tick, finishes the outstanding sidecar and publication work, saves a final checkpoint and closes the session. Returns what is still outstanding; the session is marked
+    /// Closed only when the returned list is empty. The incomplete last bar is left as it is.
+    /// </summary>
+    internal async Task<IReadOnlyList<string>> TryCompleteSessionAsync(LiveState live, CancellationToken ct)
+    {
+        await PollLiveAsync(live, DateTimeOffset.UtcNow + StableOrderingLag, ct, forceRuntimeFlush: true);
+        await using (var scope = scopeFactory.CreateAsyncScope())
+        {
+            var observer = scope.ServiceProvider.GetRequiredService<AdaptiveObserverDbContext>();
+            foreach (var (barSeq, package) in live.UnverifiedSidecars.ToArray())
+                if (await supplemental.PersistAndVerifyAsync(observer, live.Context.Session, package, ct))
+                    live.UnverifiedSidecars.Remove(barSeq);
+            await supplemental.RetryQueuedAsync(observer, live.Context.Session.Id, ct);
+        }
+
+        var blockers = new List<string>();
+        void Check(bool outstanding, string text) { if (outstanding) blockers.Add(text); }
+        Check(live.Pending.Count > 0, $"{live.Pending.Count} source tick(s) are not processed");
+        Check(live.UnverifiedSidecars.Count > 0, $"{live.UnverifiedSidecars.Count} bar(s) have unverified sidecars");
+        Check(live.RecoveryUnverifiedBars.Count > 0, $"{live.RecoveryUnverifiedBars.Count} bar(s) were left unverified by recovery (a restart replays them)");
+        Check(live.RecoveredBarsUnpublished || live.UnpublishedBars.Count > 0, "completed bars are not published to the execution service");
+        var strikes = supplemental.PendingStrikeRetryCount;
+        var closeAtm = supplemental.PendingCloseAtmRetryCount;
+        var depth = supplemental.PendingDepth5RetryCount + supplemental.PendingOptionsDepth5RetryCount;
+        Check(strikes + closeAtm + depth > 0, $"verification is queued for retry (per-strike {strikes}, close ATM {closeAtm}, depth {depth})");
+        var dropped = supplemental.DroppedRetryCount(live.Context.Session.Id);
+        Check(dropped > 0, $"{dropped} verification(s) were dropped from a full retry queue (a restart replays them)");
+        Check(!live.AnchorStored && live.Engine.SelfAnchorAttempted, "the residual anchor is not stored");
+        if (blockers.Count > 0) return blockers;
+
+        // As in live processing, no checkpoint is written while depth is withheld (a restore does not replay those bars).
+        if (checkpoints is { Enabled: true } && live.CheckpointIdentity is { } identity && live.Depth5Healthy && live.OptionsDepth5Healthy)
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            if (!await checkpoints.TrySaveAsync(scope.ServiceProvider.GetRequiredService<AdaptiveObserverDbContext>(), identity, CheckpointOf(live), ct))
+                return ["the final checkpoint could not be saved"];
+        }
+
+        if (!await CloseCurrentSessionAsync(live, ct)) return ["session close finalisation failed (Weak2 observations or runtime state)"];
+
+        await using (var scope = scopeFactory.CreateAsyncScope())
+        {
+            var observer = scope.ServiceProvider.GetRequiredService<AdaptiveObserverDbContext>();
+            var open = await observer.Weak2Observations.CountAsync(x => x.SessionId == live.Context.Session.Id && x.Status == AdaptiveObservationStatus.PendingH5, ct);
+            if (open > 0) return [$"{open} Weak2 observation(s) are not finalised"];
+        }
+
+        return live.Pending.Count > 0 || live.UnpublishedBars.Count > 0 || live.UnverifiedSidecars.Count > 0
+            ? ["work appeared while the session was closing"] : [];
+    }
+
+    static AdaptiveCheckpointState CheckpointOf(LiveState live)
+    {
+        static AdaptiveSourcePosition At(long cursor) => new(cursor, new Dictionary<string, long>(StringComparer.Ordinal));
+        return new AdaptiveCheckpointState
+        {
+            SessionId = live.Context.Session.Id, Engine = live.Engine, Normalizer = live.Normalizer, Position = At(live.LastFetchedRawId), Unprocessed = live.Pending.ToList(),
+            LastProcessedAvailableAt = live.LastProcessedAvailableAt, LastProcessedTickId = live.LastProcessedTickId, TriggerBars = live.TriggerBars.ToList(),
+            Depth5Feed = live.Depth5Feed, Depth5Position = live.Depth5Feed is { } depth ? At(depth.LastFetchedId) : null,
+            OptionsDepth5Feed = live.OptionsDepth5Feed, OptionsDepth5Position = live.OptionsDepth5Feed is { } options ? At(options.LastFetchedId) : null,
+        };
+    }
+
+    /// <summary>False when the finalisation failed (logged); the session is then not marked Closed.</summary>
+    internal async Task<bool> CloseCurrentSessionAsync(LiveState live, CancellationToken ct)
     {
         try
         {
@@ -655,10 +784,12 @@ public sealed class AdaptiveObserverWorker(
                 DateTimeOffset.UtcNow,
                 error: null,
                 ct);
+            return true;
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Adaptive observer session-close finalization failed.");
+            return false;
         }
     }
 

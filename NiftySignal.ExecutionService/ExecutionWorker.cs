@@ -1,9 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using NiftySignal.AdaptiveObserverData;
+using NiftySignal.Domain;
 using NiftySignal.Notifications;
 using NiftySignal.PaperEngineV2.Alerts;
 using NiftySignal.PaperEngineV2.Core.Config;
@@ -42,8 +44,25 @@ public sealed record ExecutionSetup(IReadOnlyList<CompiledStrategy> Strategies, 
     }
 }
 
+public static class ExecutionServiceRegistration
+{
+    /// <summary>The service loop and the gate it asks to stop the process.</summary>
+    public static IServiceCollection AddExecutionService(this IServiceCollection services, SessionShutdownOptions shutdown)
+    {
+        services.AddSingleton(sp =>
+        {
+            var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("SessionShutdown");
+            return new SessionShutdownGate(shutdown, SessionMarkers.Execution, sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<IHostApplicationLifetime>().StopApplication, text => logger.LogWarning("{SessionShutdown}", text));
+        });
+        services.AddHostedService<ExecutionWorker>();
+        return services;
+    }
+}
+
 public sealed class ExecutionWorker(
-    ExecutionServiceOptions options, IConfiguration configuration, ITelegramTextSender telegram, TimeProvider clock, ILogger<ExecutionWorker> log) : BackgroundService
+    ExecutionServiceOptions options, IConfiguration configuration, ITelegramTextSender telegram, TimeProvider clock, ILogger<ExecutionWorker> log, SessionShutdownGate? shutdown = null,
+    Func<IExecutionFeed>? feedSource = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -66,7 +85,8 @@ public sealed class ExecutionWorker(
         await using var db = NpgsqlDataSource.Create(ledger);
 
         var alerts = new ServiceAlerts(telegram, clock, options.AlertReminder, log);
-        var feed = new DbExecutionFeed(() => new AdaptiveObserverDbContext(observerOptions), () => new NiftySignalDbContext(tradingOptions), options, log);
+        // feedSource is not registered by the service: a test supplies the Observer's data through it
+        var feed = feedSource?.Invoke() ?? new DbExecutionFeed(() => new AdaptiveObserverDbContext(observerOptions), () => new NiftySignalDbContext(tradingOptions), options, log);
         await using var coordinator = new ExecutionCoordinator(options, db, feed, setup.Strategies, setup.Execution, setup.Lots, alerts, clock, log, setup.Disabled);
         // sending runs on its own tasks: a slow Telegram call never delays protection
         var sender = alerts.RunSenderAsync(stoppingToken);
@@ -79,6 +99,7 @@ public sealed class ExecutionWorker(
             while (!stoppingToken.IsCancellationRequested)
             {
                 var delay = options.PollInterval;
+                shutdown?.Observe();
                 try
                 {
                     await coordinator.RunCycleAsync(stoppingToken);
@@ -93,6 +114,15 @@ public sealed class ExecutionWorker(
                     cycle.Failed(ex, $"session {coordinator.Snapshot?.SessionId}, last bar {coordinator.Snapshot?.LastBarSeq}");
                     alerts.Report("cycle", $"execution cycle is failing ({ex.GetType().Name}): entries and exits are NOT being processed until it recovers");
                     delay = TimeSpan.FromMilliseconds(Math.Min(5000, 250 * failures));
+                }
+
+                if (shutdown is not null && shutdown.IsDue())
+                {
+                    var blockers = await coordinator.SessionCompletionBlockersAsync(stoppingToken);
+                    if (blockers.Count == 0) shutdown.Complete($"session {coordinator.Snapshot?.SessionId}, flat, ledger reconciled, last bar {coordinator.Snapshot?.LastBarSeq}");
+                    else if (shutdown.ReportBlocked(blockers) is { } waiting) alerts.Raise(waiting);
+                    // no further cycle once the stop is requested: the marker is the last thing this session writes
+                    if (shutdown.Completed) break;
                 }
 
                 await Task.Delay(delay, clock, stoppingToken);

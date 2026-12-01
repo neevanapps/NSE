@@ -72,10 +72,35 @@ public sealed class FlatTradeTickSource(
     /// </summary>
     public event Func<int, Task>? ConnectionUnstable;
 
+    /// <summary>
+    /// After the token given to <see cref="ReadTicksAsync"/> has been cancelled: waits until the feed connection is gone, then returns the ticks it had received that the reader had not yet taken.
+    /// </summary>
+    public async Task<IReadOnlyList<Tick>> DisconnectAndDrainAsync()
+    {
+        if (_pump is not { } pump || _received is not { } received) return [];
+        try
+        {
+            await pump;
+        }
+        catch (Exception ex)
+        {
+            // the connection is gone either way; what was received is still returned
+            if (ex is not OperationCanceledException) logger.LogWarning(ex, "The FlatTrade feed ended with an error while disconnecting");
+        }
+
+        var rest = new List<Tick>();
+        while (received.TryRead(out var tick)) rest.Add(tick);
+        return rest;
+    }
+
+    Task? _pump;
+    ChannelReader<Tick>? _received;
+
     public async IAsyncEnumerable<Tick> ReadTicksAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var channel = Channel.CreateUnbounded<Tick>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
-        var pump = PumpAsync(channel.Writer, cancellationToken);
+        _received = channel.Reader;
+        var pump = _pump = PumpAsync(channel.Writer, cancellationToken);
 
         await foreach (var tick in channel.Reader.ReadAllAsync(cancellationToken))
         {

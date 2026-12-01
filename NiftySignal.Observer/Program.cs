@@ -35,6 +35,10 @@ try
     builder.Services.AddDbContext<NiftySignalDbContext>(o => o.UseNpgsql(builder.Configuration.GetConnectionString("NiftySignalDb")));
     builder.Services.AddAdaptiveObserverDatabase(builder.Configuration);
     builder.Services.AddAdaptiveObserver(builder.Configuration);
+    var shutdown = SessionShutdownOptions.Bind(k => builder.Configuration[$"{SessionShutdownOptions.SectionName}:{k}"], new TimeOnly(15, 35));
+    shutdown.RemoveOwnMarker(SessionMarkers.Observer, TimeProvider.System);
+    builder.Services.AddSingleton(sp => new SessionShutdownGate(shutdown, SessionMarkers.Observer, sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<IHostApplicationLifetime>().StopApplication, text => Log.Warning("{SessionShutdown}", text)));
 
     var host = builder.Build();
     using (var scope = host.Services.CreateScope())

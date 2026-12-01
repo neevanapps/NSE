@@ -24,7 +24,7 @@ public sealed class ExecutionHealthOptions
     public int PollSeconds { get; set; } = 5;
 }
 
-public enum ExecutionCondition { NotWatched, Healthy, OutsideHours, NeverReported, Unreadable, Silent, RecoveryFailed, ProtectionOutstanding }
+public enum ExecutionCondition { NotWatched, Healthy, OutsideHours, NeverReported, Unreadable, Silent, RecoveryFailed, ProtectionOutstanding, SessionComplete }
 
 /// <summary><see cref="Reported"/> are the service's own outstanding conditions and open positions, shown on the banner (the service sends its own messages for them).</summary>
 public sealed record ExecutionHealthState(ExecutionCondition Condition, string Message, DateTimeOffset EvaluatedAtUtc, IReadOnlyList<string> Reported)
@@ -42,7 +42,8 @@ public static class ExecutionHealth
 {
     static readonly TimeSpan IstOffset = TimeSpan.FromHours(5.5);
 
-    public static ExecutionHealthState Evaluate(ExecutionStateView? state, string? readError, DateTimeOffset nowUtc, ExecutionHealthOptions options)
+    /// <summary><paramref name="completedAtUtc"/> is the time of the service's completion marker for today, when it left one.</summary>
+    public static ExecutionHealthState Evaluate(ExecutionStateView? state, string? readError, DateTimeOffset nowUtc, ExecutionHealthOptions options, DateTimeOffset? completedAtUtc = null)
     {
         ExecutionHealthState State(ExecutionCondition c, string message, IReadOnlyList<string>? reported = null) => new(c, message, nowUtc, reported ?? []);
         if (!options.Enabled) return State(ExecutionCondition.NotWatched, "execution watching is switched off");
@@ -60,6 +61,9 @@ public static class ExecutionHealth
         var snapshot = ExecutionStore.ReadSnapshot(state.SnapshotJson);
         var open = snapshot?.Positions.Where(p => p.State != PositionState.Closed).Select(p => $"{p.StrategyId} {p.Token} x{p.RemainingQuantity} {p.State}").ToList() ?? [];
         var age = nowUtc - state.Heartbeat;
+        // stopped on purpose: nothing open, and no report newer than the completion marker. A report after the marker means it is running again and is judged as usual.
+        if (completedAtUtc is { } completed && open.Count == 0 && state.Heartbeat <= completed)
+            return State(ExecutionCondition.SessionComplete, $"paper execution completed its session at {completed.ToIst().ToString("HH:mm:ss", CultureInfo.InvariantCulture)} IST and stopped");
         if (age > TimeSpan.FromSeconds(options.StaleHeartbeatSeconds))
         {
             var message = $"paper execution service is silent: last report {state.Heartbeat.ToIst().ToString("dd-MMM HH:mm:ss", CultureInfo.InvariantCulture)} IST ({age.TotalSeconds:0} s ago). "
@@ -122,7 +126,8 @@ public sealed class ExecutionHealthMonitor(
     ITelegramTextSender telegram,
     IOptions<ExecutionHealthOptions> options,
     TimeProvider clock,
-    ILogger<ExecutionHealthMonitor> logger) : BackgroundService
+    ILogger<ExecutionHealthMonitor> logger,
+    Func<DateOnly, DateTimeOffset?>? completion = null) : BackgroundService
 {
     readonly ExecutionAlertTracker _tracker = new(options.Value);
     DateTimeOffset? _unreadableSince;
@@ -175,7 +180,7 @@ public sealed class ExecutionHealthMonitor(
             }
         }
 
-        var next = ExecutionHealth.Evaluate(state, readError, now, options.Value);
+        var next = ExecutionHealth.Evaluate(state, readError, now, options.Value, completion?.Invoke(DateOnly.FromDateTime(now.ToIst().DateTime)));
         if (next.Condition != Current.Condition)
             logger.Log(next.IsCritical ? LogLevel.Critical : LogLevel.Information, "Execution health {Previous} -> {Condition}: {Message}", Current.Condition, next.Condition, next.Message);
         var changed = next.Condition != Current.Condition || (next.IsCritical && next.Message != Current.Message) || !next.Reported.SequenceEqual(Current.Reported);

@@ -9,6 +9,7 @@ using Microsoft.Extensions.Options;
 using NiftySignal.Dashboard.Components;
 using NiftySignal.Dashboard.Hubs;
 using NiftySignal.Dashboard.Services;
+using NiftySignal.Domain;
 using NiftySignal.Domain.Configuration;
 using NiftySignal.Ingestion.FlatTrade;
 using NiftySignal.Ingestion.FlatTrade.Connectivity;
@@ -173,7 +174,10 @@ builder.Services.AddSingleton<ITelegramDocumentSender>(sp =>
         sp.GetRequiredService<IOptions<TelegramOptions>>(), emulator);
 });
 builder.Services.AddSingleton<AdaptiveScreenshotProcessor>();
+builder.Services.AddSingleton<ScreenshotCycleState>();
 builder.Services.AddHostedService<AdaptiveScreenshotWorker>();
+
+var shutdown = SessionShutdownOptions.Bind(k => builder.Configuration[$"{SessionShutdownOptions.SectionName}:{k}"], new TimeOnly(15, 45));
 
 // Critical Observer alerts. The watcher lives here, outside the Host process it watches.
 builder.Services.Configure<ObserverHealthOptions>(builder.Configuration.GetSection(ObserverHealthOptions.SectionName));
@@ -199,9 +203,34 @@ builder.Services.AddSingleton(sp =>
             sp.GetRequiredService<IOptions<TelegramOptions>>()),
         sp.GetRequiredService<IOptions<ExecutionHealthOptions>>(),
         sp.GetService<ReplayDashboardClock>()?.AsTimeProvider ?? sp.GetRequiredService<TimeProvider>(),
-        sp.GetRequiredService<ILogger<ExecutionHealthMonitor>>());
+        sp.GetRequiredService<ILogger<ExecutionHealthMonitor>>(),
+        day => SessionMarkers.Read(shutdown.MarkerDirectory, SessionMarkers.Execution, day)?.CompletedAtUtc);
 });
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ExecutionHealthMonitor>());
+
+// Automatic end-of-session shutdown of the Dashboard (off by default, independent of the other services' switch; leave it off to review after market hours). Never in replay.
+if (shutdown.Enabled && !replay)
+{
+    var own = DashboardShutdownOptions.Bind(k => builder.Configuration[$"{SessionShutdownOptions.SectionName}:{k}"]);
+    builder.Services.AddHostedService(sp =>
+    {
+        var shots = sp.GetRequiredService<IOptions<AdaptiveScreenshotOptions>>().Value;
+        var chat = sp.GetRequiredService<IOptions<TelegramOptions>>().Value;
+        var producing = shots.Enabled && !string.IsNullOrWhiteSpace(chat.BotToken) && !string.IsNullOrWhiteSpace(chat.ChatId);
+        var observer = sp.GetRequiredService<IDbContextFactory<AdaptiveObserverDbContext>>();
+        var clock = sp.GetRequiredService<TimeProvider>();
+        var logger = sp.GetRequiredService<ILogger<DashboardSessionShutdownService>>();
+        return new DashboardSessionShutdownService(
+            new SessionShutdownGate(shutdown, SessionMarkers.Dashboard, clock, sp.GetRequiredService<IHostApplicationLifetime>().StopApplication, text => logger.LogWarning("{SessionShutdown}", text)),
+            own,
+            new TelegramTextSender(new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) }) { Timeout = TimeSpan.FromSeconds(15) },
+                sp.GetRequiredService<IOptions<TelegramOptions>>()),
+            clock,
+            sp.GetRequiredService<ScreenshotCycleState>(),
+            producing ? (day, ct) => DashboardSessionShutdownService.ReadBacklogAsync(observer, day, ct) : null,
+            logger);
+    });
+}
 
 // Single-user cookie auth (2026-09-05) -- see DashboardAuthOptions for why this is deliberately
 // minimal. Sliding expiration so a phone left on the dashboard doesn't get logged out mid-session.

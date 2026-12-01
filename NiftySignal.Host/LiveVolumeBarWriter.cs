@@ -35,7 +35,8 @@ public sealed class LiveVolumeBarWriter(
     LiveOptionSeriesCache seriesCache,
     LiveVolumeBarBuilderCache builderCache,
     ITelegramNotifier telegram,
-    ILogger<LiveVolumeBarWriter> logger) : BackgroundService
+    ILogger<LiveVolumeBarWriter> logger,
+    HostSessionProgress? sessionProgress = null) : BackgroundService
 {
     /// <summary>The locked target metric's own bar threshold (docs/LIVE_PARITY_PLAN.md's "Locked target score" section) -- not a CLI-configurable default like the offline populator's, since this worker has exactly one live threshold to maintain, not a calibration sweep.</summary>
     public const long BarVolumeThreshold = 2600;
@@ -54,11 +55,18 @@ public sealed class LiveVolumeBarWriter(
             var nowTime = TimeOnly.FromDateTime(nowIst.DateTime);
             var isWeekday = nowIst.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday);
 
+            // Automatic session shutdown: one more finalising poll after the last ticks are stored, repeated until it succeeds.
+            if (isWeekday && nowTime >= MarketHardClose && sessionProgress is { Enabled: true } && sessionProgress.AwaitsFinalBars(DateOnly.FromDateTime(nowIst.Date)))
+            {
+                var day = DateOnly.FromDateTime(nowIst.Date);
+                if (await PollOnceAsync(day, DateTimeOffset.UtcNow, finalizeDay: true, stoppingToken)) sessionProgress.FinalBarsWritten(day);
+            }
+
             if (!isWeekday || nowTime < MarketPreOpen || nowTime >= MarketHardClose)
             {
                 try
                 {
-                    await Task.Delay(OutsideMarketPollInterval, stoppingToken);
+                    await Task.Delay(sessionProgress is { Enabled: true } ? PollInterval : OutsideMarketPollInterval, stoppingToken);
                 }
                 catch (OperationCanceledException)
                 {
@@ -91,11 +99,12 @@ public sealed class LiveVolumeBarWriter(
     /// this extraction: still "log and continue to next poll" (audit findings F34/F49), now also
     /// alerting on Telegram.
     /// </summary>
-    public async Task PollOnceAsync(DateOnly asOfDate, DateTimeOffset nowUtc, bool finalizeDay, CancellationToken ct)
+    public async Task<bool> PollOnceAsync(DateOnly asOfDate, DateTimeOffset nowUtc, bool finalizeDay, CancellationToken ct)
     {
         try
         {
             await WritePendingBarsAsync(asOfDate, nowUtc, finalizeDay, ct);
+            return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -112,6 +121,7 @@ public sealed class LiveVolumeBarWriter(
                 NotificationCategory.LivePipelineError,
                 $"NiftySignal LiveVolumeBarWriter: poll failed for {asOfDate:yyyy-MM-dd} -- {ex.GetType().Name}: {ex.Message}",
                 ct);
+            return false;
         }
     }
 
