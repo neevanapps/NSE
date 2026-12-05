@@ -16,6 +16,47 @@ public static class ExportRun
 
     private static string Fp(double v) => v.ToString("R", CultureInfo.InvariantCulture);
 
+    public const string ExporterFormat = "dataset-v3-export-1";
+    const string MarkerName = "day_complete.json";
+
+    static readonly JsonSerializerOptions MarkerJson = new() { WriteIndented = true, IncludeFields = true };
+
+    sealed record DayMarker(string Format, string AssemblyVersion, string RawSha256Gz, bool Quick, DayOutput Output);
+
+    static string AssemblyVersion() => typeof(ExportRun).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "unknown";
+
+    /// <summary>Written LAST inside the day folder (before the folder is published): its presence means every file of the day was written.</summary>
+    public static void WriteCompleteMarker(string dayDir, string rawDir, bool quick, DayOutput output)
+    {
+        var raw = JsonDocument.Parse(File.ReadAllText(Path.Combine(rawDir, "manifest.json"))).RootElement.GetProperty("sha256Gz").GetString()!;
+        Infra.WriteText(Path.Combine(dayDir, MarkerName), JsonSerializer.Serialize(new DayMarker(ExporterFormat, AssemblyVersion(), raw, quick, output), MarkerJson));
+    }
+
+    /// <summary>Loads a completed day of an earlier run, or refuses (never overwrites, never silently accepts) when it has no marker or was made from other input, another exporter version or another mode.</summary>
+    public static DayOutput ReadCompleteDay(string dayDir, string rawDir, bool quick)
+    {
+        var path = Path.Combine(dayDir, MarkerName);
+        if (!File.Exists(path))
+        {
+            throw new InvalidOperationException($"{dayDir} already exists and has no completion marker (an unknown or older export); exports are never overwritten: move it away to export this day.");
+        }
+
+        DayMarker? m;
+        try { m = JsonSerializer.Deserialize<DayMarker>(File.ReadAllText(path), MarkerJson); }
+        catch (JsonException) { m = null; }
+        var raw = JsonDocument.Parse(File.ReadAllText(Path.Combine(rawDir, "manifest.json"))).RootElement.GetProperty("sha256Gz").GetString();
+        if (m is null || m.Output is null || m.Format != ExporterFormat || m.AssemblyVersion != AssemblyVersion() || m.RawSha256Gz != raw || m.Quick != quick)
+        {
+            throw new InvalidOperationException($"{dayDir} was completed from different input, by another exporter version or in another mode (quick/full); it is not reused and not overwritten: move it away to export this day again.");
+        }
+
+        return m.Output with { Calibration = m.Output.Calibration.Select(Plain).ToArray() };
+    }
+
+    static object? Plain(object? v) => v is JsonElement e
+        ? e.ValueKind switch { JsonValueKind.Number => e.TryGetInt64(out var l) ? l : e.GetDouble(), JsonValueKind.String => e.GetString(), JsonValueKind.True => true, JsonValueKind.False => false, _ => null }
+        : v;
+
     public static List<(DateOnly Day, string Dir)> RawDates(string rawRoot) =>
         Directory.EnumerateDirectories(rawRoot).Select(d => (Day: DateOnly.ParseExact(Path.GetFileName(d), "yyyy-MM-dd", CultureInfo.InvariantCulture), Dir: d))
             .Where(x => File.Exists(Path.Combine(x.Dir, "manifest.json"))).OrderBy(x => x.Day).ToList();
@@ -66,12 +107,14 @@ public static class ExportRun
 
         ResearchSessionRegistry.Allowed(Array.Empty<DateOnly>(), authorized, only);
         var exportDays = raws.Where(x => authorized.Contains(x.Day) && (only is null || only.Contains(x.Day))).ToList();
-        foreach (var (day, _) in exportDays)
+        var reusable = new Dictionary<DateOnly, DayOutput>();
+        foreach (var (day, rawDir) in exportDays)
         {
             var target = Path.Combine(daysDir, Infra.Date(day));
             if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any())
             {
-                throw new InvalidOperationException($"{target} already exists and is not empty; exports are never overwritten.");
+                // a completed day from an earlier (interrupted or failed) run: kept and reused only if it was produced from the same frozen input by the same exporter; otherwise refused, never overwritten, never silently accepted
+                reusable[day] = ReadCompleteDay(target, rawDir, quick);
             }
         }
 
@@ -100,15 +143,40 @@ public static class ExportRun
         {
             var date = Infra.Date(day);
             Console.WriteLine($"=== {date}");
+            if (reusable.TryGetValue(day, out var kept))
+            {
+                Console.WriteLine("  completed and compatible from an earlier run: kept");
+                outputs.Add(kept);
+                continue;
+            }
+
             try
             {
-                outputs.Add(ExportDay(day, dir, Path.Combine(daysDir, date), analysed, policies.First(p => p.Day == day), quick, commandLine));
+                // Written to <date>.partial and renamed only when the day finished: an interrupted run leaves a .partial folder (never a result, removed on the next run), not a blocking half-day.
+                var finalDir = Path.Combine(daysDir, date);
+                var tempDir = finalDir + ".partial";
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, true);
+                }
+
+                var done = ExportDay(day, dir, tempDir, analysed, policies.First(p => p.Day == day), quick, commandLine);
+                WriteCompleteMarker(tempDir, dir, quick, done);
+                Directory.Move(tempDir, finalDir);
+                outputs.Add(done);
             }
             catch (Exception e)
             {
                 failures.Add($"{date}: {e.GetType().Name}: {e.Message}");
                 Console.Error.WriteLine($"FAILED {date}: {e}");
             }
+        }
+
+        if (failures.Count > 0)
+        {
+            // root files are written only by a run that finished every day, so a retry is never blocked by them; finished days stay and are reused
+            Console.Error.WriteLine($"{failures.Count} day(s) failed; no root files were written. Completed days are kept: re-run the same command to resume.");
+            return 3;
         }
 
         WriteRoot(root, rawRoot, outputs, failures, analysed, policies.Where(p => exportDays.Any(x => x.Day == p.Day)).ToList(), commandLine, quick, zipPath);
@@ -258,7 +326,7 @@ public static class ExportRun
 
             using var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
             void Add(string path, string entry) => zip.CreateEntryFromFile(path, entry, CompressionLevel.Optimal);
-            foreach (var f in Directory.EnumerateFiles(Path.Combine(root, "days"), "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+            foreach (var f in Directory.EnumerateFiles(Path.Combine(root, "days"), "*", SearchOption.AllDirectories).Where(x => !x.Contains(".partial" + Path.DirectorySeparatorChar, StringComparison.Ordinal)).OrderBy(x => x, StringComparer.Ordinal))
             {
                 Add(f, Path.GetRelativePath(root, f).Replace('\\', '/'));
             }

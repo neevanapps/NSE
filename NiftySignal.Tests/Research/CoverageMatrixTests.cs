@@ -74,4 +74,15 @@ public sealed class CoverageMatrixTests : IDisposable
         Assert.Contains("2026-10-05", ex.Message);
         Assert.Contains("nothing was opened", ex.Message);
     }
+
+    [Fact]
+    public void WindowEligibility_PropagatesEveryContaminationKind_InAFixedOrder_AndNeverBridges()
+    {
+        Assert.Null(RollingWindows.Reason(true, 0, 0, 0, 0));
+        Assert.Contains("not complete", RollingWindows.Reason(false, 0, 0, 0, 0));
+        Assert.Contains("not valid", RollingWindows.Reason(true, 1, 1, 1, 1));
+        Assert.Contains("zero-duration", RollingWindows.Reason(true, 0, 2, 1, 1));
+        Assert.Contains("09:30", RollingWindows.Reason(true, 0, 0, 3, 1));
+        Assert.Contains("feed gap", RollingWindows.Reason(true, 0, 0, 0, 1));
+    }
 }

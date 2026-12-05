@@ -10,12 +10,21 @@ namespace ResearchDatasetExport;
 /// bars renumbered 1..N and read at their Day row, the same method the Level-5 forward-prep dataset tool uses and checks against the production 5 and 10 bar rows. Ratios are rebuilt from pooled
 /// numerators and denominators by those calculators; normalized percentages are never averaged here. The options basket is the production Total basket (ATM +- 2 strikes, CE and PE) around the
 /// band centre chosen at the START of the window's last bar (decision time; no future ATM mapping).
-/// A window is eligible only if it is complete and every bar is a valid, non-zero-duration, post-09:30 bar of an unbroken sequence. An ineligible window keeps its row and flags, and its values stay EMPTY:
+/// A window is eligible only if it is complete and every bar is a valid, non-zero-duration, post-09:30 bar without a futures feed-gap event, of an unbroken sequence. An ineligible window keeps its row and flags, and its values stay EMPTY:
 /// contaminated windows are never bridged or compressed. No threshold is chosen here: the gap and duration facts are exported as numbers. Missing is empty, never zero.
 /// </summary>
 public static class RollingWindows
 {
     public static readonly int[] Windows = [1, 3, 5, 10, 20];
+
+    /// <summary>The first contamination found, in a fixed order; null = eligible. Never bridged, never compressed.</summary>
+    public static string? Reason(bool complete, int invalid, int zeroDuration, int preSignal, int feedGapBars)
+        => !complete ? "window not complete (fewer than N completed bars)"
+            : invalid > 0 ? $"{invalid} bar(s) not valid under the production readiness policy"
+            : zeroDuration > 0 ? $"{zeroDuration} zero-duration bar(s)"
+            : preSignal > 0 ? $"{preSignal} bar(s) closed at or before 09:30"
+            : feedGapBars > 0 ? $"{feedGapBars} bar(s) with a futures feed gap (production silence rule)"
+            : null;
 
     static readonly string[] FuturesMetrics = ["fut_price_dir", "fut_strict_dir", "fut_enriched_dir", "fut_ofi_l1", "fut_microdev_l1", "fut_ofi5", "fut_microdev5", "fut_depth_l5"];
 
@@ -25,7 +34,7 @@ public static class RollingWindows
     public static readonly string[] Header =
     [
         "trade_date", "bar_seq", "window_bars", "start_ist", "end_ist", "available_ist", "window_elapsed_s", "metric_versions",
-        "window_complete", "window_all_bars_valid", "window_zero_duration_bars", "window_pre_signal_bars", "window_max_gap_from_previous_s", "window_eligible", "window_ineligible_reason",
+        "window_complete", "window_all_bars_valid", "window_zero_duration_bars", "window_pre_signal_bars", "window_feed_gap_bars", "window_max_gap_from_previous_s", "window_eligible", "window_ineligible_reason",
         "expiry", "dte_calendar_days", "band_center_strike", "basket_ce_tokens", "basket_pe_tokens", "basket_problems",
         "fut_coverage", "fut_volume", "fut_activity_per_s", "fut_depth_events", "fut_microdev5_events",
         .. FuturesMetrics.SelectMany(m => new[] { m + "_raw", m + "_num", m + "_den" }),
@@ -58,8 +67,9 @@ public static class RollingWindows
                 var zero = recs.Count(r => r.Bar.DurationSeconds <= 0d);
                 var pre = recs.Count(r => r.Rec.PreSignal);
                 var maxGap = recs.Select(r => r.Rec.GapSeconds).Where(g => g is not null).Select(g => g!.Value).DefaultIfEmpty().Max();
-                string? reason = !complete ? "window not complete (fewer than N completed bars)" : invalid > 0 ? $"{invalid} bar(s) not valid under the production readiness policy"
-                    : zero > 0 ? $"{zero} zero-duration bar(s)" : pre > 0 ? $"{pre} bar(s) closed at or before 09:30" : null;
+                // a bar with a futures feed-gap event is the production tracker's own contamination fact (silence rule of the Top-5 feed; no threshold is chosen here)
+                var feedGap = recs.Count(r => r.Pkg.Depth5 is { FeedGapEvents: > 0 });
+                string? reason = Reason(complete, invalid, zero, pre, feedGap);
                 var eligible = reason is null;
                 var centre = c.Band.Selection?.CenterStrike;
                 var expiry = c.Band.Selection?.ExpiryDate ?? freeze.WeeklyOptionExpiry;
@@ -68,7 +78,7 @@ public static class RollingWindows
                     freeze.TradeDate, end, w, complete ? Fmt.Ist8601(recs[0].Bar.StartAvailableAtUtc) : null, Fmt.Ist8601(c.Bar.EndAvailableAtUtc), Fmt.Ist8601(c.Bar.EndAvailableAtUtc),
                     complete ? recs.Sum(r => r.Bar.DurationSeconds) : null,
                     "MarketSummary production calculators; futures-depth5-v2/options-depth5-v2; option-strike-v3",
-                    complete, complete && invalid == 0, complete ? zero : null, complete ? pre : null, complete ? maxGap : null, eligible, reason,
+                    complete, complete && invalid == 0, complete ? zero : null, complete ? pre : null, complete ? feedGap : null, complete ? maxGap : null, eligible, reason,
                     expiry, (expiry.ToDateTime(TimeOnly.MinValue) - freeze.TradeDate.ToDateTime(TimeOnly.MinValue)).TotalDays,
                 };
 

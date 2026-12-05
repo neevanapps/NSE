@@ -465,4 +465,128 @@ public sealed class ResearchDatasetExportTests
             Environment.SetEnvironmentVariable(Infra.ConnectionEnv, old);
         }
     }
+
+    // ---- interruption and resume of the day-by-day publication ----
+
+    static string DayDir(string root) => Path.Combine(root, "out", "days", Infra.Date(Day));
+
+    static async Task<(string Root, string Raw)> ExportedOnce(bool quick = true)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rde-" + Guid.NewGuid().ToString("N"));
+        var raw = await WriteRawAsync(root, Session.Value);
+        Assert.Equal(0, await ExportRun.RunAsync(Path.Combine(root, "out"), raw, null, quick, null, "test"));
+        return (root, raw);
+    }
+
+    [Fact]
+    public async Task Resume_CompletedDayIsPublishedWithAMarker_AndNoPartialFolderRemains()
+    {
+        var (root, _) = await ExportedOnce();
+        try
+        {
+            Assert.True(File.Exists(Path.Combine(DayDir(root), "day_complete.json")));
+            Assert.Empty(Directory.GetDirectories(Path.Combine(root, "out", "days"), "*.partial"));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task Resume_AnInterruptedPartialDay_IsReplacedOnRetry_AndNeverReachesTheZipOrTheManifest()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rde-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var raw = await WriteRawAsync(root, Session.Value);
+            var partial = Path.Combine(root, "out", "days", Infra.Date(Day) + ".partial");
+            var stray = Path.Combine(root, "out", "days", "2099-01-01.partial");
+            Directory.CreateDirectory(partial); File.WriteAllText(Path.Combine(partial, "half.csv"), "interrupted");
+            Directory.CreateDirectory(stray); File.WriteAllText(Path.Combine(stray, "half.csv"), "interrupted");
+            var zip = Path.Combine(root, "x.zip");
+            Assert.Equal(0, await ExportRun.RunAsync(Path.Combine(root, "out"), raw, null, true, zip, "test"));
+            Assert.False(File.Exists(Path.Combine(DayDir(root), "half.csv")));
+            Assert.False(Directory.Exists(partial));
+            using var archive = ZipFile.OpenRead(zip);
+            Assert.DoesNotContain(archive.Entries, e => e.FullName.Contains(".partial", StringComparison.Ordinal));
+            var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "out", "manifest.json"))).RootElement;
+            Assert.Single(manifest.GetProperty("days").EnumerateArray());                               // coverage lists completed days only
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task Resume_AFailedDayWritesNoRootFiles_SoTheSameCommandCanRetry()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rde-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var raw = await WriteRawAsync(root, Session.Value);
+            var manifestPath = Path.Combine(raw, Infra.Date(Day), "manifest.json");
+            var good = File.ReadAllText(manifestPath);
+            File.WriteAllText(manifestPath, good.Replace("\"rows\":" + Session.Value.Count, "\"rows\":" + (Session.Value.Count + 1)));   // the frozen file no longer matches its manifest
+            Assert.Equal(3, await ExportRun.RunAsync(Path.Combine(root, "out"), raw, null, true, null, "test"));
+            Assert.False(File.Exists(Path.Combine(root, "out", "manifest.json")));                  // a failed run is not a finished export
+            Assert.False(Directory.Exists(DayDir(root)));
+            File.WriteAllText(manifestPath, good);
+            Assert.Equal(0, await ExportRun.RunAsync(Path.Combine(root, "out"), raw, null, true, null, "test"));   // retried by the same command
+            Assert.True(File.Exists(Path.Combine(root, "out", "manifest.json")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task Resume_ACompletedCompatibleDayIsKeptUntouched_WhenTheRunDidNotFinishTheRootFiles()
+    {
+        var (root, raw) = await ExportedOnce();
+        try
+        {
+            var marker = Path.Combine(DayDir(root), "day_complete.json");
+            var before = (File.GetLastWriteTimeUtc(marker), File.ReadAllText(marker), File.ReadAllText(Path.Combine(DayDir(root), $"nifty_{Infra.Date(Day)}_bars_wide.csv")));
+            foreach (var f in new[] { "manifest.json", "strong_threshold_history.csv", "volume_calibration.csv", "README.md" })
+            {
+                File.Delete(Path.Combine(root, "out", f));                                           // the earlier run died before its root files
+            }
+
+            Assert.Equal(0, await ExportRun.RunAsync(Path.Combine(root, "out"), raw, null, true, null, "test"));
+            Assert.Equal(before.Item1, File.GetLastWriteTimeUtc(marker));                            // not rewritten
+            Assert.Equal(before.Item3, File.ReadAllText(Path.Combine(DayDir(root), $"nifty_{Infra.Date(Day)}_bars_wide.csv")));
+            Assert.True(File.Exists(Path.Combine(root, "out", "manifest.json")));
+            Assert.Single(JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "out", "manifest.json"))).RootElement.GetProperty("days").EnumerateArray());
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData("other-input")]
+    [InlineData("other-exporter")]
+    [InlineData("other-mode")]
+    [InlineData("no-marker")]
+    public async Task Resume_ACompletedDayFromIncompatibleInputsOrExporterIsNeverSilentlyAcceptedOrOverwritten(string kind)
+    {
+        var (root, raw) = await ExportedOnce();
+        try
+        {
+            var marker = Path.Combine(DayDir(root), "day_complete.json");
+            foreach (var f in new[] { "manifest.json", "strong_threshold_history.csv", "volume_calibration.csv", "README.md" })
+            {
+                File.Delete(Path.Combine(root, "out", f));
+            }
+
+            var quick = true;
+            switch (kind)
+            {
+                case "other-input": File.WriteAllText(marker, File.ReadAllText(marker).Replace("\"RawSha256Gz\": \"", "\"RawSha256Gz\": \"00")); break;
+                case "other-exporter": File.WriteAllText(marker, File.ReadAllText(marker).Replace(ExportRun.ExporterFormat, "dataset-v3-export-0")); break;
+                case "other-mode": quick = false; break;
+                default: File.Delete(marker); break;
+            }
+
+            var wide = Path.Combine(DayDir(root), $"nifty_{Infra.Date(Day)}_bars_wide.csv");
+            var before = File.ReadAllText(wide);
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ExportRun.RunAsync(Path.Combine(root, "out"), raw, null, quick, null, "test"));
+            Assert.Contains("move it away", ex.Message);
+            Assert.Equal(before, File.ReadAllText(wide));                                            // refused, not overwritten
+            Assert.False(File.Exists(Path.Combine(root, "out", "manifest.json")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
 }
