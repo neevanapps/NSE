@@ -1,7 +1,9 @@
 namespace NiftySignal.AdaptiveObserverData;
 
 public enum AdaptiveScreenshotKind { Initialization = 0, FiveBars = 1, PreLiveTest = 2, EventTriggered = 3 }
-public enum AdaptiveScreenshotStatus { Pending = 0, Capturing = 1, Sending = 2, Sent = 3, DeliveryUncertain = 4 }
+public enum AdaptiveScreenshotStatus { Pending = 0, Capturing = 1, Sending = 2, Sent = 3, DeliveryUncertain = 4,
+    /// <summary>Terminal: the capture failed on every bounded attempt. Never retried automatically; manual recovery = set Status to Pending (0) and Attempts to 0.</summary>
+    Failed = 5 }
 
 /// <summary>Notification outbox only. Never participates in adaptive calculations.</summary>
 public sealed class AdaptiveScreenshotJobRow

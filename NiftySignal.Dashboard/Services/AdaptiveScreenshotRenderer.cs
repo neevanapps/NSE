@@ -19,6 +19,7 @@ public sealed class AdaptiveScreenshotRenderer(IOptions<AdaptiveScreenshotOption
 
     /// <summary>The stable identities of the primary research grids (data-grid attributes in AdaptiveObserverPanel), in the order they must appear: the Futures summary, the three TOTAL Market Summary grids (ITM-shifted, ATM, OTM-shifted).
     /// Option Price Averages is not captured: it quotes the live market, not the pinned bar.</summary>
+    const int GridWaitMilliseconds = 15000;
     public static readonly IReadOnlyList<string> RequiredGrids = ["summary-futures", "summary-total-itm", "summary-total", "summary-total-otm"];
 
     /// <summary>Grids that must NOT be in a capture: presentation grids that were removed (the ATM / ITM / OTM summaries, and the three bar-wise grids).</summary>
@@ -76,9 +77,19 @@ public sealed class AdaptiveScreenshotRenderer(IOptions<AdaptiveScreenshotOption
         {
             // Required PRIMARY content is verified by stable identities, not by counting tables (Diagnostics and any future table must not break a capture).
             // A capture that is missing any of them is refused rather than sent partially.
+            // 7.3: the grids render asynchronously after data-capture-ready (Blazor re-render of the pinned model); wait a bounded time for each instead of counting once,
+            // and when one never renders say WHY (the section's own unavailable reason) so a failed job is diagnosable from its LastError.
             foreach (var required in RequiredGrids)
-                if (await page.Locator($".adaptive-table[data-grid='{required}']").CountAsync() != 1)
-                    throw new InvalidOperationException($"Required capture grid '{required}' did not render; image not uploaded.");
+            {
+                try { await Microsoft.Playwright.Assertions.Expect(page.Locator($".adaptive-table[data-grid='{required}']")).ToHaveCountAsync(1, new() { Timeout = GridWaitMilliseconds }); }
+                catch (PlaywrightException)
+                {
+                    var why = await page.Locator("[data-testid='market-summary-unavailable']").CountAsync() > 0
+                        ? (await page.Locator("[data-testid='market-summary-unavailable']").First.InnerTextAsync()).Trim() : "no unavailable notice on the page";
+                    if (why.Length > 160) why = why[..160];
+                    throw new InvalidOperationException($"Required capture grid '{required}' did not render within {GridWaitMilliseconds / 1000} s ({why}); image not uploaded.");
+                }
+            }
             foreach (var forbidden in ForbiddenGrids)
                 if (await page.Locator($".adaptive-table[data-grid='{forbidden}']").CountAsync() != 0)
                     throw new InvalidOperationException($"Removed capture grid '{forbidden}' rendered; image not uploaded.");

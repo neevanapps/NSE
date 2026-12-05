@@ -62,11 +62,23 @@ public sealed class AdaptiveScreenshotProcessor(IAdaptiveScreenshotRenderer rend
         catch (Exception ex) when (job.Status == AdaptiveScreenshotStatus.Capturing)
         {
             if (ex is not OperationCanceledException) failures?.Report("ScreenshotCapture", ex, $"job={job.Id}, session={job.SessionId}, bar={job.TargetBarSeq}");
-            job.Status = AdaptiveScreenshotStatus.Pending;
-            job.NextAttemptUtc = now.AddSeconds(60);
             // Our validation errors contain no credentials; preserve their actionable reason.
             var reason = ex is InvalidOperationException ? ex.Message : ex.GetType().Name;
-            job.LastError = $"Capture failed ({reason}); safe retry queued.";
+            var max = Math.Max(1, options.Value.MaxCaptureAttempts);
+            if (ex is not OperationCanceledException && job.Attempts >= max)
+            {
+                // bounded: a capture that failed every attempt is terminal and visible, not retried forever. Manual recovery: Status = 0 (Pending), Attempts = 0.
+                job.Status = AdaptiveScreenshotStatus.Failed;
+                job.NextAttemptUtc = now;
+                job.LastError = $"Capture failed permanently after {job.Attempts} attempts ({reason}); manual recovery: set Status=0 and Attempts=0.";
+                failures?.Report("ScreenshotCapturePermanent", ex, $"job={job.Id}, session={job.SessionId}, bar={job.TargetBarSeq}, attempts={job.Attempts}");
+            }
+            else
+            {
+                job.Status = AdaptiveScreenshotStatus.Pending;
+                job.NextAttemptUtc = now.AddSeconds(options.Value.BackoffSeconds(job.Attempts));
+                job.LastError = $"Capture failed ({reason}); safe retry {job.Attempts}/{max} queued.";
+            }
             if (job.LastError.Length > 512) job.LastError = job.LastError[..512];
             await db.SaveChangesAsync(CancellationToken.None);
             return;

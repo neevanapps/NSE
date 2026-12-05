@@ -171,6 +171,40 @@ public sealed class AdaptiveScreenshotTests
     }
 
     [Fact]
+    public async Task Processor_RepeatedCaptureFailure_BacksOffExponentially_ThenFailsTerminally_AndCanBeRecoveredManually()
+    {
+        await using var db = Database();
+        var job = AdaptiveScreenshotSchedule.New(null, Day, 0, AdaptiveScreenshotKind.PreLiveTest, Cutoff, Cutoff);
+        db.Add(job); await db.SaveChangesAsync();
+        var root = Path.Combine(Path.GetTempPath(), "adaptive-screenshot-test-" + Guid.NewGuid());
+        try
+        {
+            var opt = new AdaptiveScreenshotOptions { OutputDirectory = root, MaxCaptureAttempts = 3 };
+            var processor = new AdaptiveScreenshotProcessor(new FailingRenderer(), new Sender(TelegramDocumentOutcome.Sent), Options.Create(opt), new Clock(), null, new PollingFailureLogger(new CaptureLog()));
+            var t = Cutoff;
+            await processor.ProcessOneAsync(db, t, default);
+            Assert.Equal((AdaptiveScreenshotStatus.Pending, t.AddSeconds(60)), (job.Status, job.NextAttemptUtc));
+            t = job.NextAttemptUtc;
+            await processor.ProcessOneAsync(db, t, default);
+            Assert.Equal((AdaptiveScreenshotStatus.Pending, t.AddSeconds(120)), (job.Status, job.NextAttemptUtc));
+            t = job.NextAttemptUtc;
+            await processor.ProcessOneAsync(db, t, default);
+            Assert.Equal(AdaptiveScreenshotStatus.Failed, job.Status);
+            Assert.Contains("permanently after 3 attempts", job.LastError);
+            Assert.Contains("manual recovery", job.LastError);
+            // terminal: never picked up again
+            await processor.ProcessOneAsync(db, t.AddDays(1), default);
+            Assert.Equal(3, job.Attempts);
+            // manual recovery per the documented procedure
+            job.Status = AdaptiveScreenshotStatus.Pending; job.Attempts = 0; await db.SaveChangesAsync();
+            await processor.ProcessOneAsync(db, t.AddDays(1), default);
+            Assert.Equal(1, job.Attempts);
+            Assert.Equal(AdaptiveScreenshotStatus.Pending, job.Status);
+        } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        Assert.Equal(900, new AdaptiveScreenshotOptions().BackoffSeconds(20));       // capped
+    }
+
+    [Fact]
     public async Task Processor_Rejected_RetriesOriginalImageNotRecaptured()
     {
         await using var db = Database(); db.Add(AdaptiveScreenshotSchedule.New(null, Day, 0, AdaptiveScreenshotKind.PreLiveTest, Cutoff, Cutoff)); await db.SaveChangesAsync();
