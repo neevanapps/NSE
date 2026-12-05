@@ -248,6 +248,33 @@ public class Top5SummaryTests
     }
 
     [Fact]
+    public async Task Summary_WhenTheTargetBarsDepthIsNotPersistedYet_SaysSo_AndRecoversWhenItArrives()
+    {
+        var f = await SeedAsync(120);
+        List<AdaptiveFuturesDepth5Row> futuresRows;
+        List<AdaptiveOptionsDepth5Row> optionRows;
+        List<AdaptiveOptionsDepth5AttestationRow> attest;
+        await using (var db = f.CreateDbContext())                                                       // the 15:25:36 shape: bar 120 exists, its depth sidecars do not
+        {
+            futuresRows = await db.FuturesDepth5.Where(x => x.BarSeq == 120).AsNoTracking().ToListAsync();
+            optionRows = await db.OptionsDepth5.Where(x => x.BarSeq == 120).AsNoTracking().ToListAsync();
+            attest = await db.OptionsDepth5Attestations.Where(x => x.BarSeq == 120).AsNoTracking().ToListAsync();
+            db.FuturesDepth5.RemoveRange(db.FuturesDepth5.Where(x => x.BarSeq == 120));
+            db.OptionsDepth5.RemoveRange(db.OptionsDepth5.Where(x => x.BarSeq == 120));
+            db.OptionsDepth5Attestations.RemoveRange(db.OptionsDepth5Attestations.Where(x => x.BarSeq == 120));
+            await db.SaveChangesAsync();
+        }
+        var late = await Service(f).LoadMarketSummaryAsync(1, 120, Catalog(), 26_000);
+        Assert.Contains("not persisted yet", late.DepthNote);
+        Assert.Contains("futures and options", late.DepthNote);
+        Assert.NotNull(late.Futures);                                                                      // the core summary is untouched
+        await using (var db = f.CreateDbContext()) { db.FuturesDepth5.AddRange(futuresRows); db.OptionsDepth5.AddRange(optionRows); db.OptionsDepth5Attestations.AddRange(attest); await db.SaveChangesAsync(); }
+        var ok = await Service(f).LoadMarketSummaryAsync(1, 120, Catalog(), 26_000);
+        Assert.Null(ok.DepthNote);
+        Assert.All(ok.FuturesDepth!, w => Assert.NotNull(w.Imbalance.Raw));
+    }
+
+    [Fact]
     public async Task Summary_WithoutAttestation_OrWithAChangedRow_OrAMarker_WithholdsDepth_ButNeverTheCoreSummary()
     {
         var f = await SeedAsync(120, attest: false);

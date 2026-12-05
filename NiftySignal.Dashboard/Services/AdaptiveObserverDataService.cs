@@ -384,6 +384,16 @@ public sealed class AdaptiveObserverDataService(
             }
         }
 
+        // 7.4: depth sidecars are persisted after the bar row. When earlier bars have depth but the completed target bar does not (yet), say so explicitly: the
+        // affected cells are unavailable (never zero, never a vote) and the reason is visible, instead of an unexplained wall of dashes.
+        if (depthNote is null)
+        {
+            var late = new List<string>();
+            if (futuresDepth.Count > 0 && !futuresDepth.ContainsKey(endBarSeq) && !futuresWithheld.ContainsKey(endBarSeq)) late.Add("futures");
+            if (optionDepth.Count > 0 && optionDepth.All(r => r.BarSeq != endBarSeq) && optionWithheld.All(w => w.BarSeq != endBarSeq)) late.Add("options");
+            if (late.Count > 0) depthNote = $"Top-5 depth for completed bar {endBarSeq} is not persisted yet ({string.Join(" and ", late)}): the affected cells are unavailable until it is";
+        }
+
         var futures = bars.ToDictionary(b => b.BarSeq, b => MarketSummaryMapper.FuturesBarOf(b, sup.GetValueOrDefault(b.BarSeq)));
         var depthHistory = new NiftySignal.MarketSummary.DepthHistory(optionDepth.Select(r => (r.Token, Depth5Ratios.ToDepthBar(r))), optionWithheld);
         var futuresDepthBars = futuresDepth.Values.Select(Depth5Ratios.ToDepthBar).Where(x => x is not null).ToDictionary(x => x!.BarSeq, x => x!);
