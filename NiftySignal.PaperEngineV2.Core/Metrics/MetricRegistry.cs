@@ -138,6 +138,18 @@ public static class MetricRegistry
         const string invAvail = "Unknown exactly when opt.total.microdev.dir is Unknown.";
         Add("opt.total.microdev_inv.dir:raw", MetricUnit.Price, MetricDirection.CeMinusPeInverted, MetricKind.Raw, false, invDesc, invAvail);
         Add("opt.total.microdev_inv.dir:pct", MetricUnit.Percent, MetricDirection.CeMinusPeInverted, MetricKind.Pct, false, invDesc, invAvail);
+
+        // ---- appended for the NSE Improvement Plan (2026-12-05, Items 3 and 5): Top-5 depth families. Handles are appended, so every existing handle (and every existing frame / config hash) is unchanged. ----
+        const string depthAvail = "Unknown when the window has insufficient completed bars, the Top-5 sidecar rows are missing / withheld / unattested, or no bar of the window has usable evidence (never zero-filled). The frame carries no value for a window the Dashboard shows as unavailable.";
+        Add("fut.depth_imb_l5:raw", MetricUnit.Quantity, MetricDirection.Level, MetricKind.Raw, false, "RAW futures Depth Imbalance L5 = (sum Bid - sum Ask) / (sum Bid + sum Ask) of the window's pooled event notionals (stored convention, NOT inverted).", depthAvail);
+        Add("fut.depth_imb_l5:pct", MetricUnit.Percent, MetricDirection.Level, MetricKind.Pct, false, "RAW futures Depth Imbalance L5 as a percentage (raw x 100; NOT inverted).", depthAvail);
+        const string depthInvDesc = "Futures Depth Imbalance L5 in the Dashboard's INVERTED display convention (value = -raw; zero stays zero, never negative zero). Derived exactly once, in MarketStateFrameBuilder, from fut.depth_imb_l5; the raw metric is unchanged.";
+        Add("fut.depth_imb_l5_inv:raw", MetricUnit.Quantity, MetricDirection.Level, MetricKind.Raw, false, depthInvDesc, "Unknown exactly when fut.depth_imb_l5:raw is Unknown.");
+        Add("fut.depth_imb_l5_inv:pct", MetricUnit.Percent, MetricDirection.Level, MetricKind.Pct, false, depthInvDesc, "Unknown exactly when fut.depth_imb_l5:pct is Unknown.");
+        Add("fut.ofi5:raw", MetricUnit.Quantity, MetricDirection.Level, MetricKind.Raw, false, "Futures Top-5 order-flow imbalance OFI5 = sum net / sum gross over the window (raw = the fraction).", depthAvail);
+        Add("fut.ofi5:pct", MetricUnit.Percent, MetricDirection.Level, MetricKind.Pct, false, "Futures OFI5 as a percentage.", depthAvail);
+        Add("opt.total.ofi5.dir:raw", MetricUnit.Quantity, MetricDirection.CeMinusPe, MetricKind.Raw, false, "Market Summary TOTAL (ATM basket) grid OFI5 Dir = (sum CE net - sum PE net) / (sum CE gross + sum PE gross).", depthAvail);
+        Add("opt.total.ofi5.dir:pct", MetricUnit.Percent, MetricDirection.CeMinusPe, MetricKind.Pct, false, "Market Summary TOTAL (ATM basket) grid OFI5 Dir as a percentage.", depthAvail);
     }
 
     /// <summary>Whether two metrics may be compared with each other: same unit and the same direction convention (a CE value is not comparable to a CE-PE difference, and an OI direction (PE-CE) is not comparable to a flow direction (CE-PE)).</summary>

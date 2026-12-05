@@ -66,8 +66,62 @@ public sealed class DbFrameInputSource(Func<AdaptiveObserverDbContext> observerD
         var futures = FuturesSummaryCalculator.Compute(futuresBars, endBar);
         var grids = OptionSummaryCalculator.ComputeAll(basket, history, endBar);
         var vix = await VixAsync(session.TradeDate, instants, ct);
-        return (new V2FrameInputs(basket, futures, grids, vix), null);
+        var (futuresDepth, totalDepth) = await DepthAsync(session.SessionId, basket, tokens, endBar, bars.Select(b => b.BarSeq).ToArray(),
+            ZeroDurationBars.Verified(bars.Select(b => new BarFormation(b.BarSeq, b.StartAvailableAtUtc, b.EndAvailableAtUtc, b.DurationSeconds, b.FirstSourceTickId, b.LastSourceTickId))), ct);
+        return (new V2FrameInputs(basket, futures, grids, vix, futuresDepth, totalDepth), null);
     }
+
+    /// <summary>Depth bars read per frame: the 100-bar window is the longest window the depth metrics are published for.</summary>
+    const int DepthBars = 100;
+
+    /// <summary>
+    /// Top-5 depth of the last <see cref="DepthBars"/> bars (futures sidecar through the futures trust model; option rows only through the attestation, fail-closed), summarised by the Market Summary's own
+    /// calculators so the values are the Dashboard's. Any failure or absence leaves the depth metrics Unknown (no depth value is ever manufactured): the strategies that need them then do not enter.
+    /// </summary>
+    async Task<(IReadOnlyList<FuturesDepthWindow>?, IReadOnlyList<DepthDirectionWindow>?)> DepthAsync(long sessionId, Basket basket, IReadOnlySet<string> tokens, int endBar, int[] barSeqs, IReadOnlySet<int> zeroDuration, CancellationToken ct)
+    {
+        try
+        {
+            var from = Math.Max(1, endBar - DepthBars + 1);
+            await using var db = observerDb();
+            var seqs = barSeqs.Where(b => b >= from && b <= endBar).ToArray();
+            var withheldFutures = new Dictionary<int, string>();
+            var futuresRows = await FuturesDepthAsync(db, sessionId, seqs, withheldFutures, ct);
+            var futuresBars = futuresRows.Values.Select(DepthBarOf).ToDictionary(x => x.BarSeq, x => x);
+            var withheld = new List<(string Token, int BarSeq, string Reason)>();
+            var optionRows = tokens.Count == 0 ? [] : await VerifiedOptionsDepth5.LoadServedRowsAsync(db, sessionId, from, endBar, ct, tokens, withheld);
+            var history = new DepthHistory(optionRows.Select(r => (r.Token, DepthBarOf(r))), withheld);
+            return (DepthSummaryCalculator.Futures(futuresBars, endBar, withheldFutures), DepthSummaryCalculator.Direction(basket, GridKind.Total, history, endBar, zeroDuration));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (log is not null) Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(log, ex, "Top-5 depth could not be read for session {SessionId} bar {BarSeq}: the depth metrics are unavailable in this frame (no vote is manufactured).", sessionId, endBar);
+            return (null, null);
+        }
+    }
+
+    static async Task<IReadOnlyDictionary<int, AdaptiveFuturesDepth5Row>> FuturesDepthAsync(AdaptiveObserverDbContext db, long sessionId, int[] seqs, IDictionary<int, string> withheld, CancellationToken ct)
+    {
+        if (seqs.Length == 0) return new Dictionary<int, AdaptiveFuturesDepth5Row>();
+        try
+        {
+            var version = FuturesDepth5Bar.MetricsVersion;
+            var invalid = await InvalidBarsAsync(db, sessionId, AdaptiveProjectionComponents.FuturesDepth5, version, seqs, ct);
+            var rows = await db.FuturesDepth5.AsNoTracking().Where(x => x.SessionId == sessionId && x.MetricsVersion == version && seqs.Contains(x.BarSeq)).ToListAsync(ct);
+            foreach (var row in rows.Where(x => invalid.Contains(x.BarSeq))) withheld[row.BarSeq] = "marked unverified";
+            return rows.Where(x => !invalid.Contains(x.BarSeq)).GroupBy(x => x.BarSeq).ToDictionary(g => g.Key, g => g.First());
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable) { return new Dictionary<int, AdaptiveFuturesDepth5Row>(); }
+    }
+
+    // the same row-to-bar mapping as the Dashboard's Depth5Ratios.ToDepthBar (kept in step by a parity test)
+    internal static DepthBar DepthBarOf(AdaptiveFuturesDepth5Row r) =>
+        new(r.BarSeq, r.BidNotionalEventSum, r.AskNotionalEventSum, r.ValidDepthEvents ?? 0, r.MicroDev5EventSum, r.Tob5EventSum, r.ValidMicroDev5Events ?? 0, r.Ofi5, r.GrossOfi5,
+            r.SnapshotEvents, r.InvalidSnapshots, r.RepeatSnapshotsIgnored ?? 0, r.NoDepthEvents ?? 0, r.FeedGapEvents ?? 0);
+
+    internal static DepthBar DepthBarOf(AdaptiveOptionsDepth5Row r) =>
+        new(r.BarSeq, r.BidNotionalEventSum, r.AskNotionalEventSum, r.ValidDepthEvents ?? 0, r.MicroDev5EventSum, r.Tob5EventSum, r.ValidMicroDev5Events ?? 0, r.Ofi5, r.GrossOfi5,
+            r.SnapshotEvents, r.InvalidSnapshots, r.RepeatSnapshotsIgnored ?? 0, r.NoDepthEvents ?? 0, r.FeedGapEvents ?? 0);
 
     async Task<IReadOnlyList<VixWindowSummary>?> VixAsync(DateOnly tradeDate, IReadOnlyList<WindowInstant> instants, CancellationToken ct)
     {

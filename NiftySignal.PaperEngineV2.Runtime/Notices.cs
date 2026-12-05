@@ -17,7 +17,8 @@ public sealed record V2BarNotice(V2SessionInfo Session, BarInput Bar, double? Ce
 }
 
 /// <summary>Everything the frame builder needs besides the bar and the quotes; assembled by the V2 task, never by the observer.</summary>
-public sealed record V2FrameInputs(Basket Basket, IReadOnlyList<FuturesWindowSummary> Futures, IReadOnlyList<GridSummary> Grids, IReadOnlyList<VixWindowSummary>? Vix);
+public sealed record V2FrameInputs(Basket Basket, IReadOnlyList<FuturesWindowSummary> Futures, IReadOnlyList<GridSummary> Grids, IReadOnlyList<VixWindowSummary>? Vix,
+    IReadOnlyList<FuturesDepthWindow>? FuturesDepth = null, IReadOnlyList<DepthDirectionWindow>? TotalDepth = null);
 
 public interface IV2FrameInputSource
 {
@@ -53,6 +54,6 @@ public sealed class InputSourceFrameFactory(IV2FrameInputSource source) : IV2Fra
         var quotes = notice.Quotes.Where(q => tokens.Contains(q.Token)).ToList();
         // held contracts that left the signal-time basket keep being observed (their own genuine quotes, available at or before the bar end); a held contract still in the basket is quoted once, in Quotes
         var held = notice.HeldTokens is { Count: > 0 } h ? notice.Quotes.Where(q => h.Contains(q.Token) && !tokens.Contains(q.Token)).ToList() : null;
-        return (builder.Build(notice.Bar, inputs.Basket, inputs.Futures, inputs.Grids, inputs.Vix, quotes, held), null);
+        return (builder.Build(notice.Bar, inputs.Basket, inputs.Futures, inputs.Grids, inputs.Vix, quotes, held, inputs.FuturesDepth, inputs.TotalDepth), null);
     }
 }

@@ -42,13 +42,20 @@ public sealed class MarketStateFrameBuilder
     static readonly int TotalMicroDevInvRaw = Handle("opt.total.microdev_inv.dir:raw", required: true), TotalMicroDevInvPct = Handle("opt.total.microdev_inv.dir:pct", required: true);
     static readonly int VixLevel = Handle("vix.level:raw", required: true), VixChange = Handle("vix.change:raw", required: true), VixChangePct = Handle("vix.change:pct", required: true), VixFresh = Handle("vix.fresh", required: true);
 
+    // Top-5 depth families (appended registry entries): futures depth imbalance (raw and the once-inverted display convention), futures OFI5 and the TOTAL (ATM basket) grid OFI5 Dir
+    static readonly int FutDepthRaw = Handle("fut.depth_imb_l5:raw", required: true), FutDepthPct = Handle("fut.depth_imb_l5:pct", required: true);
+    static readonly int FutDepthInvRaw = Handle("fut.depth_imb_l5_inv:raw", required: true), FutDepthInvPct = Handle("fut.depth_imb_l5_inv:pct", required: true);
+    static readonly int FutOfi5Raw = Handle("fut.ofi5:raw", required: true), FutOfi5Pct = Handle("fut.ofi5:pct", required: true);
+    static readonly int TotalOfi5DirRaw = Handle("opt.total.ofi5.dir:raw", required: true), TotalOfi5DirPct = Handle("opt.total.ofi5.dir:pct", required: true);
+
     static int Handle(string id, bool required = false) => MetricRegistry.TryGet(id, out var s) ? s.Handle : required ? throw new InvalidOperationException($"registry lacks {id}") : -1;
 
     static int[][][][] BuildOptionHandles() =>
         GridNames.Select(g => Families.Select(f => SideNames.Select(s => new[] { Handle($"opt.{g}.{f}.{s}:raw"), Handle($"opt.{g}.{f}.{s}:pct") }).ToArray()).ToArray()).ToArray();
 
     public MarketStateFrame Build(
-        BarInput bar, Basket basket, IReadOnlyList<FuturesWindowSummary> futures, IReadOnlyList<GridSummary> grids, IReadOnlyList<VixWindowSummary>? vix, IReadOnlyList<QuoteInput> quotes, IReadOnlyList<QuoteInput>? heldQuotes = null)
+        BarInput bar, Basket basket, IReadOnlyList<FuturesWindowSummary> futures, IReadOnlyList<GridSummary> grids, IReadOnlyList<VixWindowSummary>? vix, IReadOnlyList<QuoteInput> quotes, IReadOnlyList<QuoteInput>? heldQuotes = null,
+        IReadOnlyList<FuturesDepthWindow>? futuresDepth = null, IReadOnlyList<DepthDirectionWindow>? totalDepth = null)
     {
         ArgumentNullException.ThrowIfNull(bar); ArgumentNullException.ThrowIfNull(basket); ArgumentNullException.ThrowIfNull(futures); ArgumentNullException.ThrowIfNull(grids); ArgumentNullException.ThrowIfNull(quotes);
         if (bar.AdaptiveModelVersion != FixedClockModelVersion)
@@ -66,6 +73,7 @@ public sealed class MarketStateFrameBuilder
         MapFutures(metrics, futures);
         for (var g = 0; g < GridNames.Length; g++) MapGrid(metrics, g, grids[g]);
         var vixAvailability = MapVix(metrics, vix);
+        MapDepth(metrics, bar.BarSeq, futuresDepth, totalDepth);
 
         var slots = basket.Contracts.Select(c => new BasketSlot(c.Offset, c.Strike, c.IsCall, c.Token, c.Moneyness switch
         {
@@ -132,6 +140,43 @@ public sealed class MarketStateFrameBuilder
             Put(list, FutHandles[14], w, r.Activity);
             if (r.Coverage.Expected > 0) Put(list, FutCoveragePct, w, r.Coverage.Included * 100d / r.Coverage.Expected);
             Put(list, FutCoverageFull, w, r.Coverage.Status == CoverageStatus.Full ? 1d : 0d);
+        }
+    }
+
+    /// <summary>
+    /// The Top-5 depth metrics of the five windows, from the Market Summary's own depth calculators (the Dashboard's authoritative values). A window the summary reports as unavailable gets NO value (Unknown, never
+    /// zero). The Dashboard's inverted futures depth is derived here, exactly once, from the raw value. A row computed for another bar refuses the frame (no look-ahead, no lag). Windows are matched by name.
+    /// </summary>
+    /// <summary>The depth metrics are published for the 5 / 10 / 50 / 100-bar windows only: the Execution frame source reads the last 100 bars of Top-5 rows, so a session-to-date (Day) value would not be the Dashboard's.</summary>
+    const int DepthWindowCount = 4;
+
+    static void MapDepth(List<MetricValue> list, int barSeq, IReadOnlyList<FuturesDepthWindow>? futuresDepth, IReadOnlyList<DepthDirectionWindow>? totalDepth)
+    {
+        if (futuresDepth is not null)
+        {
+            if (futuresDepth.Any(d => d.ToBar != barSeq)) throw new FrameValidationException("a futures depth row was computed for a different bar than the frame's bar (no look-ahead, no lag)");
+            for (var i = 0; i < DepthWindowCount; i++)
+            {
+                var row = futuresDepth.FirstOrDefault(d => d.Window.Name == SummaryWindow.All[i].Name);
+                if (row is null || row.FromBar is null) continue;
+                var w = (SummaryWindowId)i;
+                var raw = row.Imbalance.Raw; var pct = row.Imbalance.Ratio;
+                Put(list, FutDepthRaw, w, raw); Put(list, FutDepthPct, w, pct);
+                Put(list, FutDepthInvRaw, w, Invert(raw)); Put(list, FutDepthInvPct, w, Invert(pct));        // the ONLY inversion of futures depth: value = -raw, zero stays zero
+                Put(list, FutOfi5Raw, w, row.Ofi5.Raw); Put(list, FutOfi5Pct, w, row.Ofi5.Ratio);
+            }
+        }
+
+        if (totalDepth is not null)
+        {
+            if (totalDepth.Any(d => d.ToBar != barSeq)) throw new FrameValidationException("a total depth row was computed for a different bar than the frame's bar (no look-ahead, no lag)");
+            for (var i = 0; i < DepthWindowCount; i++)
+            {
+                var row = totalDepth.FirstOrDefault(d => d.Window.Name == SummaryWindow.All[i].Name);
+                if (row is null || row.FromBar is null) continue;
+                var w = (SummaryWindowId)i;
+                Put(list, TotalOfi5DirRaw, w, row.Ofi5Dir.Raw); Put(list, TotalOfi5DirPct, w, row.Ofi5Dir.Ratio);
+            }
         }
     }
 

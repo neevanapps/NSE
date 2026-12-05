@@ -469,7 +469,19 @@ public static partial class StrategyConfigParser
         foreach (var item in items.EnumerateArray())
         {
             var itemPath = $"{path}/of/{i++}";
-            if (item.ValueKind == JsonValueKind.Object && (item.TryGetProperty("op", out _) || item.TryGetProperty("atLeast", out _))) { errors.Add(new ConfigError("Value", itemPath, "an atLeast list holds leaf conditions only (no nested group or count)")); ok = false; continue; }
+            if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("atLeast", out _)) { errors.Add(new ConfigError("Value", itemPath, "an atLeast list cannot hold another count")); ok = false; continue; }
+            if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("op", out _))
+            {
+                // node version atLeast/2: a FAMILY AGREEMENT item - an AND group of leaf conditions (e.g. the 5-bar and the 10-bar direction of one metric family). It counts as one True item only when every
+                // leaf is True (neutral / conflicting windows abstain = False); a leaf that is Unknown makes the group Unknown unless another leaf is already False (three-valued AND), and the count's strict
+                // Unknown policy then applies, so a vote is never fabricated from missing inputs. Only AND of leaves is accepted (no OR, no nesting): the semantics stay a plain count of agreeing families.
+                var group = ReadGroup(item, itemPath, depth + 1, errors, ref leaves);
+                if (group is null) { ok = false; continue; }
+                if (!group.IsAnd || group.Items.Any(g => g is GroupSpec or AtLeastSpec)) { errors.Add(new ConfigError("Value", itemPath, "a group inside an atLeast list must be an AND of leaf conditions only")); ok = false; continue; }
+                list.Add(group);
+                continue;
+            }
+
             leaves++;
             if (leaves > MaxLeavesPerTree) { if (leaves == MaxLeavesPerTree + 1) errors.Add(new ConfigError("Limit", itemPath, $"a condition tree has at most {MaxLeavesPerTree} leaf conditions")); ok = false; continue; }
             var child = item.ValueKind == JsonValueKind.Object && item.TryGetProperty("cross", out _) ? ReadCross(item, itemPath, errors) : ReadCompare(item, itemPath, errors);
