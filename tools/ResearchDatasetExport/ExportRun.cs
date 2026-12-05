@@ -50,13 +50,20 @@ public static class ExportRun
             }
         }
 
+        var authorized = ResearchSessionRegistry.Load();
         var raws = RawDates(rawRoot);
+        var unauthorizedRaw = raws.Where(x => !authorized.Contains(x.Day)).Select(x => x.Day).ToList();
+        if (unauthorizedRaw.Count > 0)
+        {
+            // never open a frozen date that is not authorized, not even for the history pass: the raw root itself is refused
+            throw new InvalidOperationException($"Research session eligibility: refused, the raw root holds {unauthorizedRaw.Count} frozen date(s) that are not authorized (first: {unauthorizedRaw.Min():yyyy-MM-dd}); nothing was opened. Use a raw root that holds authorized sessions only.");
+        }
+
         if (raws.Count == 0)
         {
             throw new InvalidOperationException($"No frozen raw input under {rawRoot}. Run the 'freeze' command first.");
         }
 
-        var authorized = ResearchSessionRegistry.Load();
         ResearchSessionRegistry.Allowed(Array.Empty<DateOnly>(), authorized, only);
         var exportDays = raws.Where(x => authorized.Contains(x.Day) && (only is null || only.Contains(x.Day))).ToList();
         foreach (var (day, _) in exportDays)
@@ -139,6 +146,10 @@ public static class ExportRun
         Directory.CreateDirectory(outDir);
         Infra.WriteText(Path.Combine(outDir, $"nifty_{date}_bars_wide.csv"), result.Wide.ToCsv());
         Infra.WriteText(Path.Combine(outDir, $"nifty_{date}_option_contract_bars_long.csv"), result.ContractBars.ToCsv());
+        Infra.WriteText(Path.Combine(outDir, $"nifty_{date}_futures_depth5_bars.csv"), result.FuturesDepth5.ToCsv());
+        Infra.WriteText(Path.Combine(outDir, $"nifty_{date}_options_depth5_bars_long.csv"), result.OptionsDepth5.ToCsv());
+        Infra.WriteText(Path.Combine(outDir, $"nifty_{date}_rolling_windows_v3.csv"), result.Rolling.ToCsv());
+        Infra.WriteText(Path.Combine(outDir, $"nifty_{date}_session_metadata_v3.json"), SessionMetadataV3.Json(result, col, date));
         Infra.WriteText(Path.Combine(outDir, $"nifty_{date}_basket_constituents.csv"), result.Baskets.ToCsv());
         Infra.WriteText(Path.Combine(outDir, $"nifty_{date}_fixed_strike_direction.csv"), result.FixedStrikeTable.ToCsv());
         Infra.WriteText(Path.Combine(outDir, $"nifty_{date}_premium_band_coverage.csv"), result.PremiumBandTable.ToCsv());

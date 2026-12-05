@@ -41,10 +41,43 @@ public static class ResearchSessionRegistry
             throw Refuse($"the manifest named by {EnvVar} cannot be read");
         }
 
-        return Parse(text);
+        var manifest = ParseManifest(text);
+        var authorized = new HashSet<DateOnly>(manifest.Development);
+        // The prospective registry (if configured) can only ADD sessions the manifest does not classify; see ProspectiveSessionRegistry.
+        var registryPath = env(ProspectiveSessionRegistry.EnvVar);
+        if (!string.IsNullOrWhiteSpace(registryPath))
+        {
+            authorized.UnionWith(ProspectiveSessionRegistry.Authorized(ReadRegistry(registryPath, readAllText), manifest));
+        }
+
+        return authorized;
     }
 
-    public static HashSet<DateOnly> Parse(string manifestJson)
+    public static string ReadRegistry(string path, Func<string, string>? readAllText = null)
+    {
+        try
+        {
+            return (readAllText ?? File.ReadAllText)(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw Refuse($"the session registry named by {ProspectiveSessionRegistry.EnvVar} cannot be read");
+        }
+    }
+
+    /// <summary>The manifest facts the guard needs: development sessions, every classified date, the last classified date.</summary>
+    public sealed record ManifestView(HashSet<DateOnly> Development, Dictionary<DateOnly, string> Classified)
+    {
+        public HashSet<DateOnly> AllKnown => Classified.Keys.ToHashSet();
+
+        public DateOnly LastKnown => Classified.Count == 0 ? default : Classified.Keys.Max();
+
+        public string PartitionOf(DateOnly d) => Classified.TryGetValue(d, out var p) ? p : "unclassified";
+    }
+
+    public static HashSet<DateOnly> Parse(string manifestJson) => ParseManifest(manifestJson).Development;
+
+    public static ManifestView ParseManifest(string manifestJson)
     {
         try
         {
@@ -74,15 +107,22 @@ public static class ResearchSessionRegistry
                 throw Refuse($"development partition contains {late:yyyy-MM-dd}, which is after the ADR-004 discovery limit");
             }
 
+            var classified = development.ToDictionary(d => d, _ => "development");
             foreach (var other in partitions.EnumerateObject().Where(p => p.Name != "development" && p.Value.ValueKind == JsonValueKind.Array))
             {
-                if (Dates(other.Value).Overlaps(development))
+                var dates = Dates(other.Value);
+                if (dates.Overlaps(development))
                 {
                     throw Refuse($"a development session is also listed in partition '{other.Name}'");
                 }
+
+                foreach (var d in dates)
+                {
+                    classified.TryAdd(d, other.Name);
+                }
             }
 
-            return development;
+            return new ManifestView(development, classified);
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
         {

@@ -98,6 +98,8 @@ public static class OptionLong
         "depth_bid_price_l1", "depth_bid_price_l2", "depth_bid_price_l3", "depth_bid_price_l4", "depth_bid_price_l5", "depth_bid_qty_l1", "depth_bid_qty_l2", "depth_bid_qty_l3", "depth_bid_qty_l4", "depth_bid_qty_l5",
         "depth_ask_price_l1", "depth_ask_price_l2", "depth_ask_price_l3", "depth_ask_price_l4", "depth_ask_price_l5", "depth_ask_qty_l1", "depth_ask_qty_l2", "depth_ask_qty_l3", "depth_ask_qty_l4", "depth_ask_qty_l5",
         "depth_age_end_s", "depth_imbalance_d1", "depth_imbalance_d3", "depth_imbalance_d5", "premium_in_100_150", "premium_band_eligible",
+        // dataset v3 (additive, appended last): the production option-strike-v3 Greeks. null = no fresh mid / no IV solution at that instant (never zero).
+        "os3_delta_start", "os3_delta_end", "os3_delta_change", "os3_vega_start", "os3_vega_end", "os3_vega_change",
     };
 
     public sealed record ContractBarFacts(
@@ -307,6 +309,12 @@ public static class OptionLong
                 cells.Add(book is null ? null : Depth.Imbalance(book, 5));
                 cells.Add(midEnd is null ? null : inBand);
                 cells.Add(eligible);
+                cells.Add(m2?.DeltaStart);
+                cells.Add(m2?.DeltaEnd);
+                cells.Add(m2?.DeltaChange);
+                cells.Add(m2?.VegaStart);
+                cells.Add(m2?.VegaEnd);
+                cells.Add(m2?.VegaChange);
                 table.Rows.Add(cells.Select(Fmt.Cell).ToArray());
             }
         }

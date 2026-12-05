@@ -34,6 +34,14 @@ public sealed class Book
     public long AskQty(int level) => Qty[4 + level];
 
     public bool SameBook(Book other) => Price.AsSpan().SequenceEqual(other.Price) && Qty.AsSpan().SequenceEqual(other.Qty);
+
+    /// <summary>
+    /// The five-level book as the production depth feed receives it. The frozen prices are doubles produced by <c>(double)decimal</c> (as the production reader does); the explicit cast back is exact for
+    /// prices with up to 15 significant digits (exchange prices have two decimals), which a unit test asserts. Nothing is repaired: crossed or empty levels stay as recorded.
+    /// </summary>
+    public NiftySignal.Domain.ValueObjects.MarketDepth ToMarketDepth() => new(
+        (decimal)Price[0], Qty[0], (decimal)Price[1], Qty[1], (decimal)Price[2], Qty[2], (decimal)Price[3], Qty[3], (decimal)Price[4], Qty[4],
+        (decimal)Price[5], Qty[5], (decimal)Price[6], Qty[6], (decimal)Price[7], Qty[7], (decimal)Price[8], Qty[8], (decimal)Price[9], Qty[9]);
 }
 
 /// <summary>One recorded <c>ticks</c> row with every field (frozen Stage 1 input).</summary>

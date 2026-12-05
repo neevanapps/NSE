@@ -15,10 +15,10 @@ public static class Discovery
         int CompleteBars, long PartialVolume, long FuturesTicks, bool HasSpot, long SpotTicks, string SpotFirst, string SpotLast, long VixTicks, string VixFirst, string VixLast,
         double[] FutDepthShare, double[] OptDepthShare, long OptTicks, int UniverseCount, int RecordedCount, string RecordedStrikes, string UniverseStrikes, string Unrecorded, string Gaps, string Silences);
 
-    public static async Task<List<DayFacts>> CollectAsync(NiftySignalDbContext db, CancellationToken ct, Action<string>? log = null)
+    public static async Task<List<DayFacts>> CollectAsync(NiftySignalDbContext db, CancellationToken ct, Action<string>? log = null, ISet<DateOnly>? authorized = null)
     {
         var result = new List<DayFacts>();
-        foreach (var day in await Stage1.TradingDatesAsync(db, ct))
+        foreach (var day in authorized is null ? await Stage1.TradingDatesAsync(db, ct) : ResearchSessionRegistry.Allowed(await Stage1.TradingDatesAsync(db, ct), authorized))
         {
             log?.Invoke("discovering " + Infra.Date(day));
             var inst = await Stage1.ResolveAsync(db, day, ct);

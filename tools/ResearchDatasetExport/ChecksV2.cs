@@ -224,6 +224,8 @@ public static class ChecksV2
                 OiDelta = lt.D(i, "os2_oi_delta") is { } cc ? (long)cc : null, IvStart = lt.D(i, "os2_iv_start"), IvEnd = lt.D(i, "os2_iv_end"), IvChange = lt.D(i, "os2_iv_change"), ActivityPerSecond = lt.D(i, "os2_activity_per_s"),
                 QuoteAgeEndSeconds = lt.D(i, "os2_quote_age_end_s"), TobTimeWeighted = lt.D(i, "os2_tob_time_weighted"), MicroDevTimeWeighted = lt.D(i, "os2_microdev_time_weighted"), TobUsableSeconds = lt.D(i, "os2_tob_usable_s"),
                 NetOfi = lt.D(i, "os2_net_ofi") is { } d ? (long)d : null, GrossOfi = lt.D(i, "os2_gross_ofi") is { } e2 ? (long)e2 : null, OfiTransitions = lt.D(i, "os2_ofi_transitions") is { } f ? (int)f : null,
+                DeltaStart = lt.D(i, "os3_delta_start"), DeltaEnd = lt.D(i, "os3_delta_end"), DeltaChange = lt.D(i, "os3_delta_change"),
+                VegaStart = lt.D(i, "os3_vega_start"), VegaEnd = lt.D(i, "os3_vega_end"), VegaChange = lt.D(i, "os3_vega_change"),
             });
         }
 
@@ -380,9 +382,9 @@ public static class ChecksV2
         }
 
         // ---------------------------------------------------------------- determinism and causality (re-run the full pipeline)
-        var hashes = new[] { Sha(r.Wide), Sha(r.ContractBars), Sha(r.Baskets), Sha(r.FixedStrikeTable), Sha(r.PremiumBandTable) };
+        var hashes = new[] { Sha(r.Wide), Sha(r.ContractBars), Sha(r.Baskets), Sha(r.FixedStrikeTable), Sha(r.PremiumBandTable), Sha(r.FuturesDepth5), Sha(r.OptionsDepth5) };
         var again = Exporter.Build(Replay.Run(freeze, run.Rows));
-        var hashes2 = new[] { Sha(again.Wide), Sha(again.ContractBars), Sha(again.Baskets), Sha(again.FixedStrikeTable), Sha(again.PremiumBandTable) };
+        var hashes2 = new[] { Sha(again.Wide), Sha(again.ContractBars), Sha(again.Baskets), Sha(again.FixedStrikeTable), Sha(again.PremiumBandTable), Sha(again.FuturesDepth5), Sha(again.OptionsDepth5) };
         Check("determinism: a second full replay of the frozen input yields byte-identical tables (wide, long, baskets, fixed-strike, premium band)", hashes.SequenceEqual(hashes2), string.Join(' ', hashes.Select(x => x[..8])));
         if (!skipCausality)
         {
@@ -434,9 +436,11 @@ public static class ChecksV2
                     Compare("long", r.ContractBars, prefix.ContractBars, x => x[Array.IndexOf(OptionLong.Header, "bar_seq")]);
                     Compare("fixed_strike", r.FixedStrikeTable, prefix.FixedStrikeTable, x => x[Array.IndexOf(r.FixedStrikeTable.Header.ToArray(), "bar_seq")]);
                     Compare("premium_band", r.PremiumBandTable, prefix.PremiumBandTable, x => x[Array.IndexOf(PremiumBand.Header, "bar_seq")]);
+                    Compare("futures_depth5", r.FuturesDepth5, prefix.FuturesDepth5, x => x[2]);
+                    Compare("options_depth5", r.OptionsDepth5, prefix.OptionsDepth5, x => x[2]);
                 }
 
-                Check($"causality: feeding only the rows available through bar {barNo}'s end ({Infra.IstText(cut)[11..19]} IST) reproduces rows 1..{m} of the wide, long, fixed-strike and premium-band files exactly (every column)", equal, equal ? $"{m} bars, {prefix.Columns.Count} wide columns, identical" : where);
+                Check($"causality: feeding only the rows available through bar {barNo}'s end ({Infra.IstText(cut)[11..19]} IST) reproduces rows 1..{m} of the wide, long, fixed-strike, premium-band and depth5 files exactly (every column)", equal, equal ? $"{m} bars, {prefix.Columns.Count} wide columns, identical" : where);
             }
         }
     }

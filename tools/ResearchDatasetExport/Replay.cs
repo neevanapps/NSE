@@ -112,7 +112,7 @@ public sealed class Collected
 /// </summary>
 public static class Replay
 {
-    public static Collected Run(SessionFreeze baseFreeze, IReadOnlyList<RawTick> rows, DateTimeOffset? availableThrough = null)
+    public static Collected Run(SessionFreeze baseFreeze, IReadOnlyList<RawTick> rows, DateTimeOffset? availableThrough = null, bool depth5 = true)
     {
         var freeze = baseFreeze.Clone();       // the replay fills in the engine's own anchor; never mutate the shared identity
         freeze.ResidualAnchor = null;
@@ -122,6 +122,10 @@ public static class Replay
         var clean = new List<(string Token, CleanObserverTick Tick, RawTick Raw)>(rows.Count);
         var raws = new Dictionary<string, List<RawTick>>(StringComparer.Ordinal);
         var vix = new List<RawTick>();
+        // Dataset v3: the production Top-5 depth sidecars (futures-depth5-v2 / options-depth5-v2) are replayed with the production feed, normalizer and trackers, exactly as the L5 audit replay does.
+        // Raw rows are fed in Id order; the engine receives every depth event with AvailableAt <= the availability group's instant BEFORE that group (causal, same contract as live and recovery).
+        var futureDepthFeed = depth5 ? new FuturesDepth5Feed() : null;
+        var optionDepthFeed = depth5 ? new FuturesDepth5Feed() : null;
         long fed = 0;
         long spotTicks = 0;
         DateTimeOffset? spotFirst = null, spotLast = null;
@@ -144,6 +148,11 @@ public static class Replay
             }
 
             fed++;
+            if (depth5 && raw.Token != freeze.SpotToken)
+            {
+                (raw.Token == freeze.FutureToken ? futureDepthFeed! : optionDepthFeed!).Ingest([new DepthRawRow(raw.Token, raw.Id, raw.ExchangeTimestamp, raw.ReceivedAt, raw.Depth?.ToMarketDepth())], freeze.OpenUtc);
+            }
+
             if (raw.Token == freeze.SpotToken)
             {
                 spotTicks++;
@@ -181,10 +190,17 @@ public static class Replay
 
         var engine = new AdaptiveObserverEngine(
             freeze.Definition, freeze.WeeklyOptionExpiry, freeze.RiskFreeRate, freeze.StrongThreshold, freeze.SignalStartUtc, freeze.Options,
-            residualAnchor: null, spotToken: freeze.SpotToken, projectStrikes: true, selfAnchorCutoffUtc: freeze.SignalStartUtc);
+            residualAnchor: null, spotToken: freeze.SpotToken, projectStrikes: true, selfAnchorCutoffUtc: freeze.SignalStartUtc,
+            trackFuturesDepth5: depth5, trackOptionsDepth5: depth5);
         var packages = new List<AdaptiveCompletedBarPackage>();
         foreach (var group in clean.GroupBy(x => x.Tick.AvailableAt))
         {
+            if (depth5)
+            {
+                foreach (var e in futureDepthFeed!.DrainThrough(group.Key)) engine.ObserveDepth(e);
+                foreach (var e in optionDepthFeed!.DrainThrough(group.Key)) engine.ObserveDepth(e);
+            }
+
             packages.AddRange(engine.ProcessAvailabilityGroup(group.Select(x => (x.Token, x.Tick)).ToArray()));
         }
 

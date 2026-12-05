@@ -404,6 +404,7 @@ public static class Docs
             ["EnrichedDelta"] = "os2_enriched_delta", ["TradeUpdates"] = "os2_trade_updates", ["OiStart"] = "os2_oi_start", ["OiEnd"] = "os2_oi_end", ["OiDelta"] = "os2_oi_delta", ["IvStart"] = "os2_iv_start", ["IvEnd"] = "os2_iv_end",
             ["IvChange"] = "os2_iv_change", ["ActivityPerSecond"] = "os2_activity_per_s", ["QuoteAgeEndSeconds"] = "os2_quote_age_end_s", ["TobTimeWeighted"] = "os2_tob_time_weighted", ["MicroDevTimeWeighted"] = "os2_microdev_time_weighted",
             ["TobUsableSeconds"] = "os2_tob_usable_s", ["NetOfi"] = "os2_net_ofi", ["GrossOfi"] = "os2_gross_ofi", ["OfiTransitions"] = "os2_ofi_transitions",
+            ["DeltaStart"] = "os3_delta_start", ["DeltaEnd"] = "os3_delta_end", ["DeltaChange"] = "os3_delta_change", ["VegaStart"] = "os3_vega_start", ["VegaEnd"] = "os3_vega_end", ["VegaChange"] = "os3_vega_change",
             ["Token"] = "token", ["TradingSymbol"] = "trading_symbol", ["Expiry"] = "expiry", ["Strike"] = "strike", ["Side"] = "side", ["BarSeq"] = "bar_seq", ["EndAvailableAtUtc"] = "end_ist",
         };
         foreach (var p in typeof(AdaptiveOptionStrikeBarRow).GetProperties(BindingFlags.Public | BindingFlags.Instance))
@@ -415,12 +416,6 @@ public static class Docs
             else if (strikeMap.TryGetValue(p.Name, out var longColumn) && OptionLong.Header.Contains(longColumn))
             {
                 E("Persisted row property: AdaptiveOptionStrikeBarRow", p.Name, true, new[] { "nifty_<date>_option_contract_bars_long.csv: " + longColumn });
-            }
-            else if (p.Name is "DeltaStart" or "DeltaEnd" or "DeltaChange" or "VegaStart" or "VegaEnd" or "VegaChange")
-            {
-                // Added to the production observer (option-strike-v3 Greeks) after this exporter's baseline. Declared as deliberately not exported; exporting them is a versioned
-                // dataset change that needs owner approval. Every OTHER unmapped property still fails the completeness check.
-                E("Persisted row property: AdaptiveOptionStrikeBarRow", p.Name, true, Array.Empty<string>(), "NOT EXPORTED (gap): production Greeks field (option-strike-v3), computed by the engine replay but not written by dataset v2. Required to rebuild the Dashboard Greek Delta Direction / Vega Direction at bar level; adding it is a versioned dataset change that needs owner approval");
             }
             else
             {

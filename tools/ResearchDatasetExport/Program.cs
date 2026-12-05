@@ -16,6 +16,16 @@ public static class Program
         try
         {
             var command = args.Length > 0 ? args[0] : "";
+            if (RegistryCommands.Handles(command))
+            {
+                return RegistryCommands.Run(args); // registry operator commands: manifest and registry files only, no market data
+            }
+
+            if (CoverageMatrix.Handles(command))
+            {
+                return CoverageMatrix.Run(args); // offline reports over already exported dataset files: no database, no raw ticks
+            }
+
             // Fail closed before anything is created or opened: no valid research manifest, no session.
             var eligible = ResearchSessionRegistry.Load();
             string? Arg(string name) => args.SkipWhile(a => a != name).Skip(1).FirstOrDefault();
@@ -34,7 +44,7 @@ public static class Program
 
                     Directory.CreateDirectory(root);
                     await using var ro = await Infra.ReadOnlyDb.OpenAsync();
-                    var facts = await Discovery.CollectAsync(ro.Db, CancellationToken.None, Console.WriteLine);
+                    var facts = await Discovery.CollectAsync(ro.Db, CancellationToken.None, Console.WriteLine, eligible);
                     Infra.WriteText(path, Discovery.Markdown(facts));
                     Console.WriteLine($"discovery written: {path} ({facts.Count} dates)");
                     return 0;
@@ -45,7 +55,7 @@ public static class Program
                     var rawDir = Path.Combine(root, "raw");
                     Directory.CreateDirectory(rawDir);
                     await using var ro = await Infra.ReadOnlyDb.OpenAsync();
-                    foreach (var day in await Stage1.TradingDatesAsync(ro.Db, CancellationToken.None))
+                    foreach (var day in ResearchSessionRegistry.Allowed(await Stage1.TradingDatesAsync(ro.Db, CancellationToken.None), eligible)) // never a date outside the authorized set, with or without --dates
                     {
                         if (only is not null && !only.Contains(day))
                         {

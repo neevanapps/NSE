@@ -138,7 +138,8 @@ public sealed class ResearchDatasetExportTests
         Assert.Equal(expected.Count, actual.Count);
         for (var i = 0; i < expected.Count; i++)
         {
-            Assert.Equal(JsonSerializer.Serialize(expected[i]), JsonSerializer.Serialize(actual[i]));
+            // dataset v3 replays the production depth5 sidecars as well; they are never part of the parity-protected core rows, so they are removed for this core comparison
+            Assert.Equal(JsonSerializer.Serialize(expected[i]), JsonSerializer.Serialize(actual[i] with { Depth5 = null, OptionsDepth5 = null }));
         }
 
         Assert.NotNull(engine.ResidualAnchor);                                           // frozen by the engine itself, causally, after 09:30

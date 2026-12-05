@@ -23,6 +23,15 @@ public sealed class ExportResult
 
     public required CsvTable PremiumBandTable { get; init; }
 
+    /// <summary>Dataset v3: production futures-depth5-v2 per bar.</summary>
+    public required CsvTable FuturesDepth5 { get; init; }
+
+    /// <summary>Dataset v3: production options-depth5-v2 per bar x universe contract.</summary>
+    public required CsvTable OptionsDepth5 { get; init; }
+
+    /// <summary>Dataset v3: rolling 1/3/5/10/20-bar windows through the production MarketSummary calculators.</summary>
+    public required CsvTable Rolling { get; init; }
+
     public required Collected Collected { get; init; }
 
     public required IReadOnlyList<BarExtras> Extras { get; init; }
@@ -130,6 +139,7 @@ public static class Exporter
 
         var longTable = OptionLong.Build(col, ctxs, out var facts, out var sidePath);
         var (auto, frozen) = FixedStrike.Compute(col);
+        var (futuresDepth5, optionsDepth5) = Depth5Tables.Build(col, ctxs);
         return new ExportResult
         {
             Columns = columns,
@@ -139,6 +149,9 @@ public static class Exporter
             Baskets = BasketTable(col, ctxs, atmId, bandResidId),
             FixedStrikeTable = FixedStrike.Table(col, ctxs, auto, frozen),
             PremiumBandTable = PremiumBand.Build(col, ctxs, facts),
+            FuturesDepth5 = futuresDepth5,
+            OptionsDepth5 = optionsDepth5,
+            Rolling = RollingWindows.Build(col, ctxs),
             Collected = col,
             Extras = extras,
             ContractFacts = facts,
