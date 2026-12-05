@@ -56,13 +56,9 @@ public static class ExportRun
             throw new InvalidOperationException($"No frozen raw input under {rawRoot}. Run the 'freeze' command first.");
         }
 
-        var sealedDates = SealedDates.Load();
-        if (only is not null && only.FirstOrDefault(sealedDates.Contains) is { } sealedHit && sealedDates.Contains(sealedHit))
-        {
-            throw new InvalidOperationException($"{sealedHit:yyyy-MM-dd} is a sealed out-of-sample session: refused.");
-        }
-
-        var exportDays = raws.Where(x => !sealedDates.Contains(x.Day) && (only is null || only.Contains(x.Day))).ToList();
+        var authorized = ResearchSessionRegistry.Load();
+        ResearchSessionRegistry.Allowed(Array.Empty<DateOnly>(), authorized, only);
+        var exportDays = raws.Where(x => authorized.Contains(x.Day) && (only is null || only.Contains(x.Day))).ToList();
         foreach (var (day, _) in exportDays)
         {
             var target = Path.Combine(daysDir, Infra.Date(day));

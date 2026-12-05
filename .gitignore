@@ -59,7 +59,6 @@ depth_ticks_*.csv
 /experiments/
 graphify-out/
 tools/NiftyResearch/guard/guard_decisions.log
-**/sealed-dates.txt
 **/appsettings.Local.json
 *.pgpass
 __pycache__/

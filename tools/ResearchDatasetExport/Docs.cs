@@ -420,7 +420,7 @@ public static class Docs
             {
                 // Added to the production observer (option-strike-v3 Greeks) after this exporter's baseline. Declared as deliberately not exported; exporting them is a versioned
                 // dataset change that needs owner approval. Every OTHER unmapped property still fails the completeness check.
-                E("Persisted row property: AdaptiveOptionStrikeBarRow", p.Name, true, Array.Empty<string>(), "not exported by dataset v2: production Greeks field (option-strike-v3) added after the exporter's baseline; exporting it is a versioned dataset change");
+                E("Persisted row property: AdaptiveOptionStrikeBarRow", p.Name, true, Array.Empty<string>(), "NOT EXPORTED (gap): production Greeks field (option-strike-v3), computed by the engine replay but not written by dataset v2. Required to rebuild the Dashboard Greek Delta Direction / Vega Direction at bar level; adding it is a versioned dataset change that needs owner approval");
             }
             else
             {

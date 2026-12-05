@@ -119,12 +119,12 @@ public static class Stage1
 {
     public const string WindowText = "09:14:00-15:31:00 IST (ExchangeTimestamp and ReceivedAt both inside, the predicate of AdaptiveSourceTickReader.ReadRawSessionAsync)";
 
-    /// <summary>Trading dates of the database WITHOUT the sealed out-of-sample sessions (see <see cref="SealedDates"/>; fails closed when the sealed list is not configured).</summary>
+    /// <summary>Trading dates of the database restricted to the authorized research sessions (see <see cref="ResearchSessionRegistry"/>; deny by default, fails closed without the manifest).</summary>
     public static async Task<List<DateOnly>> TradingDatesAsync(NiftySignal.Persistence.NiftySignalDbContext db, CancellationToken ct) =>
-        SealedDates.Allowed(
+        ResearchSessionRegistry.Allowed(
             await db.Instruments.AsNoTracking()
                 .Where(x => x.Underlying == "NIFTY" && x.InstrumentType == InstrumentType.Future).Select(x => x.AsOfDate).Distinct().OrderBy(x => x).ToListAsync(ct),
-            SealedDates.Load());
+            ResearchSessionRegistry.Load());
 
     /// <summary>The deterministic production rule: nearest-expiry NIFTY future of the day; weekly expiry = the smallest option expiry in the instrument master of the day; universe = every option of that expiry.</summary>
     public static async Task<DayInstruments?> ResolveAsync(NiftySignal.Persistence.NiftySignalDbContext db, DateOnly day, CancellationToken ct)

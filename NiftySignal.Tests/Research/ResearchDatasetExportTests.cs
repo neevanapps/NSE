@@ -17,10 +17,11 @@ public sealed class ResearchDatasetExportTests
 {
     static ResearchDatasetExportTests()
     {
-        // The exporter fails closed without a sealed-dates list; these synthetic sessions are not sealed, so an empty list is configured for the test process.
-        var none = Path.Combine(Path.GetTempPath(), "sealed-dates-none-" + Environment.ProcessId + ".txt");
-        File.WriteAllText(none, "# none" + Environment.NewLine);
-        Environment.SetEnvironmentVariable(SealedDates.EnvVar, none);
+        // The exporter authorizes a session only through the research manifest (deny by default). The synthetic session of 2026-09-22 is declared a development session
+        // in a throw-away manifest for this test process; no real manifest or market data is read.
+        var manifest = Path.Combine(Path.GetTempPath(), "research-manifest-test-" + Environment.ProcessId + ".json");
+        File.WriteAllText(manifest, SessionRegistryTests.Manifest("2026-09-22"));
+        Environment.SetEnvironmentVariable(ResearchSessionRegistry.EnvVar, manifest);
     }
 
     private static readonly DateOnly Day = SyntheticSession.Day;

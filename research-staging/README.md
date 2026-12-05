@@ -13,4 +13,4 @@ They are kept unmodified (except where noted) so nothing is lost; they are in no
 
 Re-enabling DayCsvExport / Trading.Research is a reviewed work item: add the read-only tap (`TradingRun.BarObserver`, translator `PackageCompleted`, `BarExtras`) to
 Adapters with a no-behaviour-change test, then port `VariantKey` use. Nothing here may be used with sealed sessions; `DayCsvExport/SealedSessionGuard.cs`
-uses the old 2026-10-01 cutoff, superseded by ADR-004 (sealed from 2026-10-05), so it must be aligned before use.
+uses the old 2026-10-01 cutoff, superseded by ADR-004 (sealed from 2026-10-05); it must be moved onto `ResearchSessionRegistry` (manifest allowlist) before any use.

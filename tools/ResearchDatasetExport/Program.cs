@@ -16,9 +16,12 @@ public static class Program
         try
         {
             var command = args.Length > 0 ? args[0] : "";
+            // Fail closed before anything is created or opened: no valid research manifest, no session.
+            var eligible = ResearchSessionRegistry.Load();
             string? Arg(string name) => args.SkipWhile(a => a != name).Skip(1).FirstOrDefault();
             var root = Arg("--out") ?? (command == "probe" ? "" : throw new ArgumentException("--out <dataset root directory> is required."));
             var only = Arg("--dates")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(d => DateOnly.ParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture)).ToHashSet();
+            ResearchSessionRegistry.Allowed(Array.Empty<DateOnly>(), eligible, only);
             switch (command)
             {
                 case "discover":
