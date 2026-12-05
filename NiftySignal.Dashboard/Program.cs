@@ -275,7 +275,9 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
-app.UseHttpsRedirection();
+// 7.7: redirect only where an HTTPS endpoint exists; on the plain-HTTP localhost deployment the middleware could only log a warning per request
+if (HttpsEndpoint.IsConfigured(app.Configuration)) app.UseHttpsRedirection();
+else app.Logger.LogInformation("HTTPS redirection is not enabled: the Dashboard has no HTTPS endpoint configured (Urls={Urls})", app.Configuration["Urls"]);
 
 app.UseAuthentication();
 app.UseAuthorization();
