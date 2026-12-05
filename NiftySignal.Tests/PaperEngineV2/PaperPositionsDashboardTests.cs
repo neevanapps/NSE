@@ -231,6 +231,52 @@ public sealed class PaperPositionsDashboardTests
         Assert.Equal(ExecutionCondition.NotWatched, ExecutionHealth.Evaluate(State([], heartbeat: Now.AddHours(-1)), null, Now, new ExecutionHealthOptions { Enabled = false }).Condition);
     }
 
+    // ---- 7.6: execution launched at 09:25 IST ----
+
+    static DateTimeOffset IstAt(int h, int m, int s = 0) => new DateTimeOffset(2026, 11, 26, h, m, s, TimeSpan.FromHours(5.5)).ToUniversalTime();
+
+    [Fact]
+    public void Health_At0916_APreviousDayReport_IsAwaitingStart_NotSilent()
+    {
+        var yesterday = IstAt(15, 31).AddDays(-1);
+        var state = State([], heartbeat: yesterday);
+        var health = ExecutionHealth.Evaluate(state, null, IstAt(9, 16), Health);
+        Assert.Equal(ExecutionCondition.AwaitingStart, health.Condition);
+        Assert.False(health.IsCritical);
+        Assert.False(health.IsOutage);
+        Assert.True(health.ShowBanner);
+        Assert.Null(new ExecutionAlertTracker(Health).Due(health));
+        Assert.Equal(ExecutionCondition.AwaitingStart, ExecutionHealth.Evaluate(state, null, IstAt(9, 29, 59), Health).Condition);
+    }
+
+    [Fact]
+    public void Health_AGenuineMissedStart_StillAlerts_AfterTheGrace()
+    {
+        var state = State([], heartbeat: IstAt(15, 31).AddDays(-1));
+        var late = ExecutionHealth.Evaluate(state, null, IstAt(9, 30, 1), Health);
+        Assert.Equal(ExecutionCondition.Silent, late.Condition);
+        Assert.NotNull(new ExecutionAlertTracker(Health).Due(late));
+        var never = ExecutionHealth.Evaluate(null, null, IstAt(9, 31), new ExecutionHealthOptions { Required = true });
+        Assert.Equal(ExecutionCondition.NeverReported, never.Condition);
+        Assert.Equal(ExecutionCondition.AwaitingStart, ExecutionHealth.Evaluate(null, null, IstAt(9, 20), new ExecutionHealthOptions { Required = true }).Condition);
+    }
+
+    [Fact]
+    public void Health_SilenceOfATodayReport_AndLeftOverPositions_AreNeverMaskedByTheStartGrace()
+    {
+        // started at 09:25, then went silent at 09:27: a failure, not "awaiting"
+        var today = ExecutionHealth.Evaluate(State([], heartbeat: IstAt(9, 26)), null, IstAt(9, 28), Health);
+        Assert.Equal(ExecutionCondition.Silent, today.Condition);
+        // a position left open by the previous session keeps the unprotected-position alert even before 09:25
+        var left = ExecutionHealth.Evaluate(State([Position(Ids[0], "p", PositionState.Open)], heartbeat: IstAt(15, 31).AddDays(-1)), null, IstAt(9, 16), Health);
+        Assert.Equal(ExecutionCondition.Silent, left.Condition);
+        Assert.Contains("NO protection", left.Message);
+        // a fresh report is judged as usual
+        Assert.Equal(ExecutionCondition.Healthy, ExecutionHealth.Evaluate(State([], heartbeat: IstAt(9, 25, 50)), null, IstAt(9, 26), Health).Condition);
+        // weekend / outside monitored hours: unchanged
+        Assert.Equal(ExecutionCondition.OutsideHours, ExecutionHealth.Evaluate(State([], heartbeat: IstAt(15, 31).AddDays(-1)), null, IstAt(8, 0), Health).Condition);
+    }
+
     [Theory]
     [InlineData("Recovering", false)]
     [InlineData("Unreconciled", false)]

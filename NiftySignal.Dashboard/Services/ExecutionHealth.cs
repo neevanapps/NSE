@@ -19,12 +19,16 @@ public sealed class ExecutionHealthOptions
     public int StaleHeartbeatSeconds { get; set; } = 30;
     public string MonitorFromIst { get; set; } = "09:16";
     public string MonitorUntilIst { get; set; } = "15:30";
+    /// <summary>When the execution scheduler launches the service (09:25 IST: prepare only, entries stay governed by the strategies' own session rules). Until this time plus <see cref="StartGraceSeconds"/>, no report from today is awaited, not an outage.</summary>
+    public string ExpectedStartIst { get; set; } = "09:25";
+    /// <summary>How long after <see cref="ExpectedStartIst"/> the first report of the day may take before a missing service is a genuine failure.</summary>
+    public int StartGraceSeconds { get; set; } = 300;
     /// <summary>An unresolved condition is repeated at this interval; 0 sends it once.</summary>
     public int ReminderMinutes { get; set; } = 15;
     public int PollSeconds { get; set; } = 5;
 }
 
-public enum ExecutionCondition { NotWatched, Healthy, OutsideHours, NeverReported, Unreadable, Silent, RecoveryFailed, ProtectionOutstanding, SessionComplete }
+public enum ExecutionCondition { NotWatched, Healthy, OutsideHours, NeverReported, Unreadable, Silent, RecoveryFailed, ProtectionOutstanding, SessionComplete, AwaitingStart }
 
 /// <summary><see cref="Reported"/> are the service's own outstanding conditions and open positions, shown on the banner (the service sends its own messages for them).</summary>
 public sealed record ExecutionHealthState(ExecutionCondition Condition, string Message, DateTimeOffset EvaluatedAtUtc, IReadOnlyList<string> Reported)
@@ -35,7 +39,7 @@ public sealed record ExecutionHealthState(ExecutionCondition Condition, string M
     /// <summary>Shown as critical. A running service that reports a recovery or protection problem sends its own message, so this process does not repeat it.</summary>
     public bool IsCritical => IsOutage || Condition is ExecutionCondition.RecoveryFailed or ExecutionCondition.ProtectionOutstanding;
 
-    public bool ShowBanner => IsCritical || Reported.Count > 0;
+    public bool ShowBanner => IsCritical || Reported.Count > 0 || Condition == ExecutionCondition.AwaitingStart;
 }
 
 public static class ExecutionHealth
@@ -55,6 +59,7 @@ public static class ExecutionHealth
         if (state is null)
         {
             if (!options.Required) return State(ExecutionCondition.NotWatched, "the paper execution service has never reported");
+            if (monitored && BeforeStartDeadline(options, ist)) return State(ExecutionCondition.AwaitingStart, AwaitingMessage(options));
             return monitored ? State(ExecutionCondition.NeverReported, "the paper execution service has never reported") : State(ExecutionCondition.OutsideHours, "outside monitored market hours");
         }
 
@@ -66,6 +71,10 @@ public static class ExecutionHealth
             return State(ExecutionCondition.SessionComplete, $"paper execution completed its session at {completed.ToIst().ToString("HH:mm:ss", CultureInfo.InvariantCulture)} IST and stopped");
         if (age > TimeSpan.FromSeconds(options.StaleHeartbeatSeconds))
         {
+            // the service is launched at ExpectedStartIst: a last report from an EARLIER day, with nothing left open, is not yet a failure before that time plus the grace.
+            // Any position left behind, a report from today that went silent, and a start still missing after the grace stay the outage they always were.
+            if (monitored && open.Count == 0 && state.Heartbeat.ToIst().Date < ist.Date && BeforeStartDeadline(options, ist))
+                return State(ExecutionCondition.AwaitingStart, AwaitingMessage(options));
             var message = $"paper execution service is silent: last report {state.Heartbeat.ToIst().ToString("dd-MMM HH:mm:ss", CultureInfo.InvariantCulture)} IST ({age.TotalSeconds:0} s ago). "
                 + (open.Count == 0 ? "No open position was last reported." : $"{open.Count} position(s) have NO protection: {string.Join(", ", open)}");
             // positions left behind stay visible at any hour; messages are limited to monitored hours
@@ -81,6 +90,11 @@ public static class ExecutionHealth
             ? State(ExecutionCondition.ProtectionOutstanding, $"{outstanding} paper position(s) with a protective action outstanding or unresolved", snapshot?.Conditions)
             : State(ExecutionCondition.Healthy, $"execution status {snapshot?.Status ?? state.Status}", snapshot?.Conditions);
     }
+
+    static bool BeforeStartDeadline(ExecutionHealthOptions options, DateTimeOffset ist) =>
+        TimeOnly.FromDateTime(ist.DateTime) < At(options.ExpectedStartIst).Add(TimeSpan.FromSeconds(Math.Max(0, options.StartGraceSeconds)));
+
+    static string AwaitingMessage(ExecutionHealthOptions options) => $"awaiting the paper execution service's first report of the day (scheduled start {options.ExpectedStartIst} IST, {Math.Max(0, options.StartGraceSeconds)} s grace)";
 
     static TimeOnly At(string text) => TimeOnly.ParseExact(text, "HH:mm", CultureInfo.InvariantCulture);
 }

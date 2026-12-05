@@ -6,8 +6,8 @@
 @if (Monitor.Current.ShowBanner)
 {
     <div class="observer-alert" role="alert" data-execution-condition="@Monitor.Current.Condition">
-        <strong>PAPER EXECUTION @(Monitor.Current.IsCritical ? $"CRITICAL — {Monitor.Current.Condition}" : "ATTENTION")</strong>
-        @if (Monitor.Current.IsCritical)
+        <strong>PAPER EXECUTION @(Monitor.Current.IsCritical ? $"CRITICAL — {Monitor.Current.Condition}" : Monitor.Current.Condition == ExecutionCondition.AwaitingStart ? "AWAITING START" : "ATTENTION")</strong>
+        @if (Monitor.Current.IsCritical || Monitor.Current.Condition == ExecutionCondition.AwaitingStart)
         {
             <span>@Monitor.Current.Message</span>
         }
