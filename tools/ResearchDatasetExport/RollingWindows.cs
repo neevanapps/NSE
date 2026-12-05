@@ -10,7 +10,7 @@ namespace ResearchDatasetExport;
 /// bars renumbered 1..N and read at their Day row, the same method the Level-5 forward-prep dataset tool uses and checks against the production 5 and 10 bar rows. Ratios are rebuilt from pooled
 /// numerators and denominators by those calculators; normalized percentages are never averaged here. The options basket is the production Total basket (ATM +- 2 strikes, CE and PE) around the
 /// band centre chosen at the START of the window's last bar (decision time; no future ATM mapping).
-/// A window is eligible only if it is complete and every bar is a valid, non-zero-duration, post-09:30 bar without a futures feed-gap event, of an unbroken sequence. An ineligible window keeps its row and flags, and its values stay EMPTY:
+/// A window is eligible only if it is complete and every bar is a valid, non-zero-duration, post-09:30 bar without a futures feed-gap event, of an unbroken sequence. CAUTION: a feed-gap event exists only when a caller supplies the production Depth5EventKind.FeedGap; the replay supplies none, so on real data this flag is always 0. Receipt-gap contamination is handled by the separately versioned research eligibility mask (tools/ResearchAnalysis, rules v2), not here. An ineligible window keeps its row and flags, and its values stay EMPTY:
 /// contaminated windows are never bridged or compressed. No threshold is chosen here: the gap and duration facts are exported as numbers. Missing is empty, never zero.
 /// </summary>
 public static class RollingWindows
@@ -23,7 +23,7 @@ public static class RollingWindows
             : invalid > 0 ? $"{invalid} bar(s) not valid under the production readiness policy"
             : zeroDuration > 0 ? $"{zeroDuration} zero-duration bar(s)"
             : preSignal > 0 ? $"{preSignal} bar(s) closed at or before 09:30"
-            : feedGapBars > 0 ? $"{feedGapBars} bar(s) with a futures feed gap (production silence rule)"
+            : feedGapBars > 0 ? $"{feedGapBars} bar(s) with a futures feed gap (only when a production FeedGap event was supplied; the replay supplies none)"
             : null;
 
     static readonly string[] FuturesMetrics = ["fut_price_dir", "fut_strict_dir", "fut_enriched_dir", "fut_ofi_l1", "fut_microdev_l1", "fut_ofi5", "fut_microdev5", "fut_depth_l5"];
@@ -67,7 +67,7 @@ public static class RollingWindows
                 var zero = recs.Count(r => r.Bar.DurationSeconds <= 0d);
                 var pre = recs.Count(r => r.Rec.PreSignal);
                 var maxGap = recs.Select(r => r.Rec.GapSeconds).Where(g => g is not null).Select(g => g!.Value).DefaultIfEmpty().Max();
-                // a bar with a futures feed-gap event is the production tracker's own contamination fact (silence rule of the Top-5 feed; no threshold is chosen here)
+                // a bar with a futures feed-gap event: only counted when the caller supplied a production FeedGap event (the replay does not), so this is 0 on real data; see the research eligibility mask v2
                 var feedGap = recs.Count(r => r.Pkg.Depth5 is { FeedGapEvents: > 0 });
                 string? reason = Reason(complete, invalid, zero, pre, feedGap);
                 var eligible = reason is null;
