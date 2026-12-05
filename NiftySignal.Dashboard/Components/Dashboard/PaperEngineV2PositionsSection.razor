@@ -62,6 +62,16 @@
                 </tr>
             }
             </tbody>
+            @{ var ct = PaperGridTotals.Current(View.Current); }
+            <tfoot data-testid="paper-current-totals"><tr class="totals-row">
+                <td>Total</td><td>@ct.OpenPositions open</td><td>—</td><td>—</td><td>—</td>
+                <td data-testid="paper-totals-qty">@ct.Quantity.ToString(CultureInfo.InvariantCulture)</td>
+                <td data-testid="paper-totals-remaining">@ct.Remaining.ToString(CultureInfo.InvariantCulture)</td>
+                <td>—</td><td>—</td>
+                <td class="@PnlClass(ct.Unrealized)" data-testid="paper-totals-unrealized">@Money(ct.Unrealized)</td>
+                <td class="@PnlClass(ct.RealizedPartial)" data-testid="paper-totals-partial">@Money(ct.RealizedPartial)</td>
+                <td class="@PnlClass(ct.Total)" data-testid="paper-totals-total">@Money(ct.Total)</td>
+                <td>—</td></tr></tfoot>
         </table></div>
 
         <div class="panel-subtitle">Today's fully closed positions</div>
@@ -77,6 +87,12 @@
                 </tr>
             }
             </tbody>
+            @{ var xt = PaperGridTotals.Closed(View.Closed); }
+            <tfoot data-testid="paper-closed-totals"><tr class="totals-row">
+                <td>Total</td><td data-testid="paper-totals-closed">@xt.Closed</td><td>@xt.Wins</td><td>@xt.Losses</td>
+                <td class="@PnlClass(xt.Gross)" data-testid="paper-totals-gross">@Money(xt.Gross)</td>
+                <td data-testid="paper-totals-charges">@xt.Charges.ToString("N2", CultureInfo.InvariantCulture)</td>
+                <td class="@PnlClass(xt.Net)" data-testid="paper-totals-net">@Money(xt.Net)</td><td>—</td></tr></tfoot>
         </table></div>
     }
 </section>

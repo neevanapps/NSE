@@ -14,6 +14,31 @@ public sealed record CurrentPositionRow(
 /// <summary>One enabled strategy's fully closed positions of the trade date. Net includes the earlier partial of each closed position; charges = gross - net.</summary>
 public sealed record ClosedSummaryRow(string StrategyId, int Closed, int Wins, int Losses, decimal Gross, decimal Charges, decimal Net, string? LastExit);
 
+/// <summary>Footer figures of the Current positions grid. Only additive columns are summed; a money total is null (rendered "unavailable") when any open position lacks that figure, never a partial sum presented as complete.</summary>
+public sealed record CurrentTotals(int OpenPositions, int Quantity, int Remaining, decimal? RealizedPartial, decimal? Unrealized, decimal? Total);
+
+/// <summary>Footer figures of the Today's fully closed grid.</summary>
+public sealed record ClosedTotals(int Closed, int Wins, int Losses, decimal Gross, decimal Charges, decimal Net);
+
+public static class PaperGridTotals
+{
+    public static CurrentTotals Current(IReadOnlyList<CurrentPositionRow> rows)
+    {
+        var open = rows.Where(r => r.Position is not null).ToList();
+        decimal? Sum(Func<CurrentPositionRow, decimal?> f)
+        {
+            decimal t = 0m;
+            foreach (var r in open) { if (f(r) is not { } v) return null; t += v; }
+            return t;
+        }
+        return new CurrentTotals(open.Count, open.Sum(r => (int)r.Position!.Quantity), open.Sum(r => (int)r.Position!.RemainingQuantity),
+            Sum(r => r.RealizedPartial), Sum(r => r.Unrealized), Sum(r => r.Total));
+    }
+
+    public static ClosedTotals Closed(IReadOnlyList<ClosedSummaryRow> rows) =>
+        new(rows.Sum(r => r.Closed), rows.Sum(r => r.Wins), rows.Sum(r => r.Losses), rows.Sum(r => r.Gross), rows.Sum(r => r.Charges), rows.Sum(r => r.Net));
+}
+
 /// <summary><see cref="Notice"/> is set whenever the figures are not a current report of the execution writer.</summary>
 public sealed record PaperPositionsView(
     DateTimeOffset AsOf, string? Notice, bool Stale, string? Status, DateOnly? TradeDate, DateTimeOffset? Heartbeat, string? EntryBlock, string? Flatten, IReadOnlyList<string> Conditions,

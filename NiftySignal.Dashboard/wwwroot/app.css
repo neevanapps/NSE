@@ -350,3 +350,6 @@ table.data-table {
 .ms-corr { fill:#f59e0b; stroke:#0b0f14; stroke-width:.8; }
 .ms-viewing { margin:.35rem 0; }
 .ms-cmp { margin:.5rem 0; }
+
+/* Totals footer of the paper positions grids */
+.data-table tfoot .totals-row td { font-weight: 700; border-top: 2px solid var(--border, #8884); }

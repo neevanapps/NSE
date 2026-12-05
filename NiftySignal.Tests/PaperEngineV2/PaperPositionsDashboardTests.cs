@@ -129,6 +129,47 @@ public sealed class PaperPositionsDashboardTests
         Assert.Equal(["Waiting for Avg5", "Entry order pending", "Faulted"], view.Current.Select(r => r.Status));
     }
 
+    [Fact]
+    public async Task TotalsFooters_SumOnlyAdditiveColumns_AndHandleEmptyPartialAndMultiple()
+    {
+        var empty = await RenderAsync(PaperPositionsProjection.Build(Now, State([]), Marks(), Stale));
+        Assert.Contains("data-testid=\"paper-current-totals\"", empty);
+        Assert.Contains("data-testid=\"paper-closed-totals\"", empty);
+        Assert.Matches("paper-totals-qty\"[^>]*>0</td>", empty);
+        Assert.Matches("paper-totals-net\"[^>]*>0.00</td>", empty);
+
+        var o1 = Position(Ids[0], "a", PositionState.Open, remaining: 65, partialNet: 900m);
+        var o2 = Position(Ids[1], "b", PositionState.Open, remaining: 130, partialNet: 0m);
+        var c1 = Position(Ids[0], "c1", PositionState.Closed, net: 500m, gross: 560m);
+        var c2 = Position(Ids[0], "c2", PositionState.Closed, net: -200m, gross: -150m);
+        var view = PaperPositionsProjection.Build(Now, State([o1, o2, c1, c2]), Marks(Mark(o1, 110), Mark(o2, 90)), Stale);
+        var t = PaperGridTotals.Current(view.Current);
+        Assert.Equal(2, t.OpenPositions);
+        Assert.Equal(260, t.Quantity);
+        Assert.Equal(195, t.Remaining);
+        Assert.Equal(view.Current.Where(r => r.Total.HasValue).Sum(r => r.Total!.Value), t.Total);
+        Assert.Equal(view.Current.Where(r => r.Total.HasValue).Sum(r => r.Unrealized!.Value + r.RealizedPartial!.Value), t.Total);
+        var x = PaperGridTotals.Closed(view.Closed);
+        Assert.Equal((2, 1, 1, 410m), (x.Closed, x.Wins, x.Losses, x.Gross));
+        Assert.Equal(300m, x.Net);
+        Assert.Equal(x.Gross - x.Net, x.Charges);
+        var html = await RenderAsync(view);
+        Assert.Contains("paper-totals-net", html);
+        Assert.Contains("+300.00", html);
+    }
+
+    [Fact]
+    public void CurrentTotals_AreUnavailable_WhenAnOpenPositionHasNoMark()
+    {
+        var o1 = Position(Ids[0], "a", PositionState.Open);
+        var o2 = Position(Ids[1], "b", PositionState.Open);
+        var view = PaperPositionsProjection.Build(Now, State([o1, o2]), Marks(Mark(o1, 110)), Stale);
+        var t = PaperGridTotals.Current(view.Current);
+        Assert.Null(t.Unrealized);
+        Assert.Null(t.Total);
+        Assert.Equal(2, t.OpenPositions);
+    }
+
     static async Task<string> RenderAsync(PaperPositionsView view)
     {
         var services = new ServiceCollection().AddLogging().BuildServiceProvider();
