@@ -139,7 +139,7 @@ public static partial class StrategyConfigParser
 
     static StrategyConfig? ReadRoot(JsonElement root, string canonical, List<ConfigError> errors)
     {
-        var o = Obj.Open(root, "$", errors, "schema", "strategyId", "version", "enabled", "sourceModel", "entry", "exit", "filters", "instrument", "execution", "quantity", "capital", "position", "risk", "exits", "fees", "entryTiming", "avg5Rule", "partialProfit");
+        var o = Obj.Open(root, "$", errors, "schema", "strategyId", "version", "enabled", "sourceModel", "entry", "exit", "filters", "instrument", "execution", "quantity", "capital", "position", "risk", "exits", "fees", "entryTiming", "avg5Rule", "avg5Parent", "partialProfit");
         if (o is null) return null;
 
         var schema = o.Str("schema");
@@ -320,6 +320,15 @@ public static partial class StrategyConfigParser
             else if (r is not null) o.Error("Value", "avg5Rule", "only 'LtpBelowCapturedAverage' is accepted, and only with entryTiming 'Avg5Pullback'");
         }
 
+        // NSE Improvement Plan Item 2: an AVG5 variant is bound to the active trade of its ORIGINAL strategy (no entry-validity timeout). Only meaningful with entryTiming 'Avg5Pullback'.
+        string? avg5Parent = null;
+        if (o.Has("avg5Parent"))
+        {
+            avg5Parent = o.Str("avg5Parent");
+            if (timing != EntryTiming.Avg5Pullback) o.Error("Value", "avg5Parent", "is accepted only with entryTiming 'Avg5Pullback'");
+            else if (avg5Parent is null || avg5Parent.Length is 0 or > 64 || avg5Parent == id) o.Error("Value", "avg5Parent", "must name ANOTHER strategy id (1-64 characters)");
+        }
+
         var partial = o.Has("partialProfit") ? ReadPartialProfit(o, errors) : null;
 
         var fee = o.Child("fees", true, "schedule")?.Str("schedule");
@@ -331,7 +340,7 @@ public static partial class StrategyConfigParser
             return null;
 
         return new StrategyConfig(new StrategyIdentity(id, ver, CanonicalJson.Sha256Hex(canonical)), en, MetricRegistry.SourceModel, buyCall, buyPut, exitConditions, onOpposite,
-            filters, premium, execution, lo, cap, mc, risk, exits, fee, canonical, exitMechanism, timing, partial, avg5Rule);
+            filters, premium, execution, lo, cap, mc, risk, exits, fee, canonical, exitMechanism, timing, partial, avg5Rule, avg5Parent);
     }
 
     /// <summary><c>partialProfit</c>. A disabled section yields no policy. Overlapping DTE values, empty buckets and out-of-range numbers are refused: no unapproved target is ever assigned.</summary>

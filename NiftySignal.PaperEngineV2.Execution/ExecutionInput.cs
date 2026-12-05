@@ -35,6 +35,13 @@ public sealed record IntegrityState(string? BarContamination = null, int Earlier
 }
 
 /// <summary>
+/// The state of an AVG5 strategy's ORIGINAL strategy as seen by the engine just before the AVG5 strategy steps (derived from the original runtime, which always steps first: its id sorts first). It is not journaled:
+/// a replay rebuilds it identically because the original's state is itself rebuilt from the same inputs. <see cref="ActiveTradeId"/> is the position id of the original's single Open position, or null when it holds
+/// none (flat, exit pending, closed, unresolved) or holds more than one (<see cref="Ambiguous"/>: no pairing is ever guessed).
+/// </summary>
+public sealed record ParentTradeView(string StrategyId, string? ActiveTradeId, OptionRight Right, string? Token, DateTimeOffset? EntryAt, bool Ambiguous = false);
+
+/// <summary>
 /// Everything one execution step may look at. A strategy decides from this input and its own state ONLY, so a journal of the inputs that changed state replays to the identical ledger.
 /// <see cref="Now"/> is the decision instant: every fill needs a quote that became available strictly after the decision it fills.
 /// </summary>
@@ -42,6 +49,10 @@ public sealed record ExecutionInput(
     DateTimeOffset Now, DateOnly TradeDate, long SessionId, IReadOnlyList<QuoteSnapshot> Quotes, VixReading? Vix, IReadOnlyList<ContractAverage> Averages, SafetyState Safety,
     MarketStateFrame? Frame = null, MarketStateFrame? Previous = null, FrameDisposition? Disposition = null, IntegrityState? Integrity = null)
 {
+    /// <summary>The original strategy's trade this input's AVG5 strategy is bound to; set by the engine per strategy, never part of the journaled input.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ParentTradeView? Parent { get; init; }
+
     /// <summary>The bar-driven form (replay and tests): the instant is the bar's end and the only quotes are the frame's own.</summary>
     public static ExecutionInput FromFrame(MarketStateFrame frame, MarketStateFrame? previous, FrameDisposition disposition) =>
         new(frame.Identity.BarEndAvailableAt, frame.Identity.TradeDate, frame.Identity.SessionId,

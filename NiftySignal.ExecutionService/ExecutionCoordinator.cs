@@ -163,6 +163,8 @@ public sealed class ExecutionCoordinator(
             barsDone = System.Diagnostics.Stopwatch.GetTimestamp();
             var watched = _engine.WatchedTokens();
             var references = _engine.Statuses().Select(s => s.Pending?.ReferenceToken).OfType<string>().Distinct().ToList();
+            // an AVG5 intent bound to an original trade (Item 2) chooses its contract among the whole basket at every evaluation, so every watched contract needs its average while one is pending
+            if (strategies.Any(s => s.Config.Avg5Parent is not null) && _engine.Statuses().Any(s => s.Pending is not null)) references = references.Concat(watched).Distinct().ToList();
             var averages = read.Session is null ? [] : await AveragesAsync(session, references, _consumer?.Status.LastBarSeq ?? 0, ct);
             var at = clock.GetUtcNow();
             await ApplyAsync(new ExecutionInput(at, today, session.SessionId, QuotesOf(watched), _vix, averages, Safety(observer, at), Integrity: Mark(null)), ct);
@@ -445,7 +447,7 @@ public sealed class ExecutionCoordinator(
             }
 
             // the references include the basket centre so that an intent created by this very bar has its contract average; a captured-average strategy may select any basket contract
-            var wholeBasket = strategies.Any(s => s.Config.Avg5Rule == Avg5Rule.LtpBelowCapturedAverage);
+            var wholeBasket = strategies.Any(s => s.Config.Avg5Rule == Avg5Rule.LtpBelowCapturedAverage || s.Config.Avg5Parent is not null);
             var centre = accepted.Frame.Basket.Slots.Where(s => (wholeBasket || s.Offset == 0) && s.Token is not null).Select(s => s.Token!);
             var references = _engine!.Statuses().Select(s => s.Pending?.ReferenceToken).OfType<string>().Concat(centre).Distinct().ToList();
             var tokens = _engine.WatchedTokens().Concat(accepted.Frame.Basket.Slots.Select(s => s.Token).OfType<string>());

@@ -124,7 +124,7 @@ public static class EventSerializer
 
     static readonly Dictionary<string, Type> Types = new[]
     {
-        typeof(EntryRejected), typeof(EntryOrderPlaced), typeof(EntryFilled), typeof(ExitRequested), typeof(ExitFilled), typeof(PositionUnresolved), typeof(RiskBreached), typeof(StrategyFaulted), typeof(EntryIntentCreated), typeof(EntryIntentCancelled), typeof(Avg5EntryEvidence),
+        typeof(EntryRejected), typeof(EntryOrderPlaced), typeof(EntryFilled), typeof(ExitRequested), typeof(ExitFilled), typeof(PositionUnresolved), typeof(RiskBreached), typeof(StrategyFaulted), typeof(EntryIntentCreated), typeof(EntryIntentCancelled), typeof(Avg5EntryEvidence), typeof(Avg5ParentPaired),
         typeof(PartialTargetAssigned), typeof(PartialExitRequested), typeof(PartialExitFilled), typeof(LiquidationFailed),
     }.ToDictionary(t => t.Name, t => t, StringComparer.Ordinal);       // each record's Kind equals its type name (asserted by a test)
 

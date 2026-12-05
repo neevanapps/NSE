@@ -37,7 +37,7 @@ public sealed record ExecutionSetup(IReadOnlyList<CompiledStrategy> Strategies, 
         var brokerage = new FlatBrokerage { Unit = BrokerageUnit.PerOrder, Amount = options.BrokeragePerOrder!.Value };
         var schedule = options.CostScheduleVersion == "npt1-frozen-fees-v1" ? NseIndexOptionsCostSchedules.Npt1FrozenV1(brokerage) : NseIndexOptionsCostSchedules.From20260401(brokerage);
         var lots = new SessionLotSizes();
-        var execution = new ExecutionOptions(options.UnresolvedAfter, [schedule], lots, options.Times);
+        var execution = new ExecutionOptions(options.UnresolvedAfter, [schedule], lots, options.Times) { Activity = options.ActivityFilter };
         var failures = set.Active.Select(a => StrategyRuntime.CheckActivation(a.Config, execution)).OfType<ActivationFailure>().ToList();
         if (failures.Count > 0) throw new InvalidOperationException("strategies cannot be activated: " + string.Join("; ", failures.Select(f => $"{f.StrategyId} {f.Detail}")));
         return new ExecutionSetup(set.Active, set.DisabledValid, execution, lots);

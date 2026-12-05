@@ -23,6 +23,8 @@ public sealed record ExecutionServiceOptions
     /// <summary>Observer processing lag at which the exit of every open position is requested and pending entries are consumed (<c>ProtectiveProcessingLagSeconds</c>).</summary>
     public TimeSpan ProtectiveProcessingLag { get; init; } = TimeSpan.FromSeconds(30);
     public int FramesToClearGap { get; init; } = 3;
+    /// <summary>Completed-bar futures Activity/s entry filter applied to every new paper entry (Improvement Plan Item 6). Section <c>Execution:ActivityFilter</c>; approved defaults: enabled, 5-bar window, 100-bar baseline, floor 130, ratio 0.70.</summary>
+    public ActivityEntryFilter ActivityFilter { get; init; } = ActivityEntryFilter.Default;
     /// <summary>An Observer heartbeat older than this blocks entries (approved starting value).</summary>
     public TimeSpan ObserverHeartbeatStale { get; init; } = TimeSpan.FromSeconds(30);
     /// <summary>Extra time before a stale heartbeat also flattens open positions (approved starting value: 0).</summary>
@@ -68,6 +70,7 @@ public sealed record ExecutionServiceOptions
         Check(MaxProcessingLag > TimeSpan.Zero, "MaxProcessingLagSeconds must be positive");
         Check(ProtectiveProcessingLag > MaxProcessingLag && ProtectiveProcessingLag <= TimeSpan.FromMinutes(5), "ProtectiveProcessingLagSeconds must be above MaxProcessingLagSeconds and at most 300");
         Check(FramesToClearGap >= 1, "FramesToClearGap must be >= 1");
+        errors.AddRange(ActivityFilter.Validate().Select(e => "Execution:" + e));
         Check(ObserverHeartbeatStale >= TimeSpan.FromSeconds(5) && ObserverHeartbeatStale <= TimeSpan.FromMinutes(5), "ObserverHeartbeatStaleSeconds must be in [5, 300]");
         Check(FlattenGrace >= TimeSpan.Zero && FlattenGrace <= TimeSpan.FromMinutes(5), "FlattenGraceSeconds must be in [0, 300]");
         Check(FlattenWhenNotLiveAfter >= TimeSpan.Zero, "FlattenWhenNotLiveAfterSeconds must be >= 0");
@@ -96,6 +99,7 @@ public sealed record ExecutionServiceOptions
         TimeSpan Seconds(string key, TimeSpan fallback) => Value(key, fallback, t => TimeSpan.FromSeconds(Int(t)));
         TimeOnly Time(string key, TimeOnly fallback) => Value(key, fallback, t => TimeOnly.Parse(t, CultureInfo.InvariantCulture));
         bool Flag(string key, bool fallback) => Value(key, fallback, bool.Parse);
+        bool Flag2(string key, bool fallback) => Value(key, fallback, bool.Parse);
         return d with
         {
             Enabled = Flag("Enabled", false),
@@ -107,6 +111,10 @@ public sealed record ExecutionServiceOptions
             MaxProcessingLag = Seconds("MaxProcessingLagSeconds", d.MaxProcessingLag),
             ProtectiveProcessingLag = Seconds("ProtectiveProcessingLagSeconds", d.ProtectiveProcessingLag),
             FramesToClearGap = Value("FramesToClearGap", d.FramesToClearGap, Int),
+            ActivityFilter = new ActivityEntryFilter(
+                Flag2("ActivityFilter:Enabled", d.ActivityFilter.Enabled), Value("ActivityFilter:CurrentWindowBars", d.ActivityFilter.CurrentWindowBars, Int), Value("ActivityFilter:BaselineWindowBars", d.ActivityFilter.BaselineWindowBars, Int),
+                Value("ActivityFilter:MinimumActivityPerSecond", d.ActivityFilter.MinimumActivityPerSecond, t => double.Parse(t, CultureInfo.InvariantCulture)),
+                Value("ActivityFilter:MinimumRelativeActivityRatio", d.ActivityFilter.MinimumRelativeActivityRatio, t => double.Parse(t, CultureInfo.InvariantCulture))),
             ObserverHeartbeatStale = Seconds("ObserverHeartbeatStaleSeconds", d.ObserverHeartbeatStale),
             FlattenGrace = Seconds("FlattenGraceSeconds", d.FlattenGrace),
             FlattenWhenNotLiveAfter = Seconds("FlattenWhenNotLiveAfterSeconds", d.FlattenWhenNotLiveAfter),

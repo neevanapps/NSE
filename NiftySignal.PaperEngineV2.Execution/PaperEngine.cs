@@ -34,6 +34,18 @@ public sealed class PaperEngine : IFrameProcessor
             _runtimes.Add(new StrategyRuntime(s, options));
             _compiled[s.Config.Identity.StrategyId] = s;
         }
+
+        // an AVG5 strategy bound to an original strategy needs that strategy active and stepped BEFORE it (ids sort ordinally): otherwise it would pair against a stale state. Fail closed, never guess.
+        foreach (var child in _runtimes.Where(r => r.Avg5Parent is not null).ToArray())
+        {
+            var parent = child.Avg5Parent!;
+            var parentIndex = _runtimes.FindIndex(r => string.Equals(r.StrategyId, parent, StringComparison.Ordinal));
+            if (parentIndex < 0 || parentIndex > _runtimes.IndexOf(child) || _runtimes[parentIndex].Avg5Parent is not null)
+            {
+                _runtimes.Remove(child);
+                _failures.Add(new ActivationFailure(child.StrategyId, ActivationFailureKind.MissingParent, $"the original strategy '{parent}' is not an active, independent strategy that sorts before it: an AVG5 variant is bound to its original's trades"));
+            }
+        }
     }
 
     public IReadOnlyList<PaperEvent> Events => _events;
@@ -73,7 +85,13 @@ public sealed class PaperEngine : IFrameProcessor
         var batch = new List<PaperEvent>();
         var opportunities = new List<OpportunityRecord>();
         var changed = false;
-        foreach (var r in _runtimes) changed |= r.Step(input, batch, opportunities);
+        foreach (var r in _runtimes)
+        {
+            var view = r.Avg5Parent is { } parentId ? ParentViewOf(parentId) : null;
+            changed |= r.Step(view is null ? input : input with { Parent = view }, batch, opportunities);
+        }
+
+
         _held = new HashSet<string>(_runtimes.SelectMany(r => r.HeldTokens()), StringComparer.Ordinal);
         try { _marks = _runtimes.SelectMany(r => r.MarkSnapshot()).ToArray(); }
         catch (Exception) { /* a snapshot problem only leaves the previous marks in place; it never reaches a decision */ }
@@ -95,6 +113,8 @@ public sealed class PaperEngine : IFrameProcessor
 
         return (changed, batch);
     }
+
+    ParentTradeView? ParentViewOf(string parentId) => _runtimes.FirstOrDefault(r => string.Equals(r.StrategyId, parentId, StringComparison.Ordinal))?.ActiveTradeView();
 
     /// <summary>Contracts whose quotes the next step may need, across all strategies.</summary>
     public IReadOnlySet<string> WatchedTokens() => new HashSet<string>(_runtimes.SelectMany(r => r.WatchedTokens()), StringComparer.Ordinal);

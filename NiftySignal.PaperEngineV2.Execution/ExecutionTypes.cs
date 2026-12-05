@@ -16,10 +16,12 @@ public enum RejectionReason
     WarmupIncomplete,           // appended: fewer than filters.minCompletedBars verified bars of the session have been evaluated
     Avg5NotMet,                 // appended: the Avg5 condition no longer held at the fill; the intent keeps waiting
     OppositeSignal,             // appended: an opposite signal arrived before the pending order filled
+    ActivityFilter,             // appended (Improvement Plan Item 6): the completed-bar futures Activity/s entry filter blocked the new entry
+    ParentNotActive,            // appended (Item 2): the original trade an AVG5 entry was bound to is no longer active
 }
 
 /// <summary><see cref="Terminal"/> is the mandatory session liquidation; <see cref="Protective"/> the independent safety flatten.</summary>
-public enum ExitReason { Discretionary, OppositeSignal, StopLoss, Target, Trailing, MaxHold, Terminal, RiskLiquidation, Protective }
+public enum ExitReason { Discretionary, OppositeSignal, StopLoss, Target, Trailing, MaxHold, Terminal, RiskLiquidation, Protective, ParentClosed /* appended (Item 2): the paired original trade closed; the AVG5 position exits on its own contract and quote */ }
 
 public enum PositionState { Open, ExitPending, Closed, Unresolved }
 
@@ -66,11 +68,38 @@ public sealed record ExecutionOptions
 
     public SessionTimes Times { get; }
 
+    /// <summary>The common completed-bar futures Activity/s entry filter (Item 6). Defaults to <see cref="ActivityEntryFilter.Off"/> for an engine built without it (tests, tools); the production composition roots set the configured filter (enabled by default).</summary>
+    public ActivityEntryFilter Activity { get; init; } = ActivityEntryFilter.Off;
+
     public TimeOnly TerminalRetryUntil { get; }
 
     public IReadOnlyList<CostScheduleEntry> CostSchedules { get; }
 
     public ILotSizeSource LotSizes { get; }
+}
+
+/// <summary>
+/// Entry filter on completed-bar futures Activity/s (Improvement Plan Item 6). A new paper entry is allowed only when <c>activity(CurrentWindowBars) >= MinimumActivityPerSecond</c> and, once
+/// <see cref="BaselineWindowBars"/> completed session bars exist, <c>activity(CurrentWindowBars) >= activity(BaselineWindowBars) * MinimumRelativeActivityRatio</c> (equality passes). Before that many bars only the absolute
+/// floor applies; afterwards an unavailable baseline blocks (never bypasses). Exits are never filtered. The thresholds are approved hypotheses, not optimised values.
+/// </summary>
+public sealed record ActivityEntryFilter(bool Enabled = true, int CurrentWindowBars = 5, int BaselineWindowBars = 100, double MinimumActivityPerSecond = 130d, double MinimumRelativeActivityRatio = 0.70d)
+{
+    public static readonly ActivityEntryFilter Off = new(false);
+
+    public static readonly ActivityEntryFilter Default = new();
+
+    public IReadOnlyList<string> Validate()
+    {
+        var errors = new List<string>();
+        int[] allowed = [5, 10, 50, 100];
+        if (!allowed.Contains(CurrentWindowBars)) errors.Add("ActivityFilter:CurrentWindowBars must be one of 5, 10, 50, 100");
+        if (!allowed.Contains(BaselineWindowBars)) errors.Add("ActivityFilter:BaselineWindowBars must be one of 5, 10, 50, 100");
+        if (allowed.Contains(CurrentWindowBars) && allowed.Contains(BaselineWindowBars) && BaselineWindowBars <= CurrentWindowBars) errors.Add("ActivityFilter:BaselineWindowBars must be greater than CurrentWindowBars");
+        if (!double.IsFinite(MinimumActivityPerSecond) || MinimumActivityPerSecond < 0d) errors.Add("ActivityFilter:MinimumActivityPerSecond must be >= 0");
+        if (!double.IsFinite(MinimumRelativeActivityRatio) || MinimumRelativeActivityRatio < 0d || MinimumRelativeActivityRatio > 5d) errors.Add("ActivityFilter:MinimumRelativeActivityRatio must be within [0, 5]");
+        return errors;
+    }
 }
 
 /// <summary>Base of every durable ledger event. <see cref="EventId"/> is deterministic (strategy, config hash prefix, kind, intent / position key) so a replay reproduces identical ids and a consumer can de-duplicate.</summary>
@@ -145,6 +174,16 @@ public sealed record Avg5EntryEvidence(string EventId, string StrategyId, string
     public override string Kind => "Avg5EntryEvidence";
 }
 
+/// <summary>
+/// The pairing of an AVG5 entry with the original trade it is bound to (Item 2): parent strategy and trade ids and contract, the AVG5 contract, the quantity and the delay from the parent's entry. One per AVG5 position;
+/// the exit side of the pair is the position's ExitRequested / ExitFilled events (reason ParentClosed when the parent closed first).
+/// </summary>
+public sealed record Avg5ParentPaired(string EventId, string StrategyId, string ConfigHash, int BarSeq, DateTimeOffset At, string PositionId, string ParentStrategyId, string ParentTradeId, string ParentToken, OptionRight ParentRight,
+    DateTimeOffset ParentEntryAt, string ExecutionToken, double Strike, DateOnly Expiry, int Quantity, double EntryDelaySeconds, double ComparedPrice, double Average, string PriceKind) : PaperEvent(EventId, StrategyId, ConfigHash, BarSeq, At)
+{
+    public override string Kind => "Avg5ParentPaired";
+}
+
 /// <summary>The partial-profit policy frozen at the entry fill. <see cref="Quantity"/> 0 with a <see cref="DisabledReason"/> = partial booking is off for this position.</summary>
 public sealed record PartialTargetAssigned(string EventId, string StrategyId, string ConfigHash, int BarSeq, DateTimeOffset At, string PositionId, int Dte, double? Vix, DateTimeOffset? VixObservedAt, string? VixBucket,
     double? TargetPercent, decimal? TargetPrice, int Quantity, decimal EntryPrice, int OriginalQuantity, DateOnly Expiry, string? DisabledReason) : PaperEvent(EventId, StrategyId, ConfigHash, BarSeq, At)
@@ -182,7 +221,7 @@ public static class ExitLabel
     public static string Of(ExitReason reason, string? detail) => detail is null ? reason.ToString() : $"{reason} (processing lag)";
 }
 
-public enum ActivationFailureKind { UnsupportedFillQuoteRule, MissingCostSchedule }
+public enum ActivationFailureKind { UnsupportedFillQuoteRule, MissingCostSchedule, MissingParent /* appended (Item 2) */ }
 
 /// <summary>A strategy that could not be activated and therefore never opens an entry (fail closed), with a typed reason.</summary>
 public sealed record ActivationFailure(string StrategyId, ActivationFailureKind Kind, string Detail);

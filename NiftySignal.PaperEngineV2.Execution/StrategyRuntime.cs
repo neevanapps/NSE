@@ -30,6 +30,8 @@ public sealed class StrategyRuntime
         // LtpBelowCapturedAverage only (all null otherwise): the contract selected at the signal, its average captured then, and the end of the intent's validity
         public BasketSlot? Slot; public double? CapturedAverage; public int CapturedBarSeq; public DateTimeOffset? ValidUntil;
         public readonly HashSet<RejectionReason> Reported = [];
+        // AVG5 bound to an original trade (Item 2): the position id of the original's trade this intent belongs to; such an intent has no validity timeout and lives while that trade is active
+        public string? ParentTradeId;
     }
 
     sealed class Intent
@@ -55,6 +57,7 @@ public sealed class StrategyRuntime
         public Partial PartialState; public int PartialQuantity; public decimal? PartialTarget; public DecisionKey? PartialDecision;
         public decimal PartialGross, PartialNet;
         public bool LiquidationReported;
+        public string? ParentTradeId;                      // the original trade this AVG5 position is paired with (Item 2); null for every other position
     }
 
     readonly CompiledStrategy _strategy;
@@ -86,6 +89,11 @@ public sealed class StrategyRuntime
     int _contaminatedBar;
     string? _contaminationCause;
     string? _windowBlock;
+    // AVG5 pairing (Item 2): original trades that already produced their one AVG5 entry (rebuilt by the journal replay, cleared each trade day)
+    readonly HashSet<string> _consumedParents = new(StringComparer.Ordinal);
+    // the completed-bar futures Activity/s entry filter verdict of the newest bar (null = entries allowed), and what it saw (Item 6; observation text for the log)
+    string? _activityBlock;
+    public string? ActivityStatus { get; private set; }
     // the current input only
     bool _dirty;
     string? _entryBlock;
@@ -126,6 +134,19 @@ public sealed class StrategyRuntime
     public (int Bar, int CleanBarsRequired) Recovery => _windowBlock is null ? (0, 0) : (_contaminatedBar, _contaminatedBar + _lookback - _barSeq);
 
     public string StrategyId => _config.Identity.StrategyId;
+
+    /// <summary>The original strategy this AVG5 strategy is bound to (Item 2), or null.</summary>
+    public string? Avg5Parent => _config.Avg5Parent;
+
+    bool ParentBound => _config.Avg5Parent is not null;
+
+    /// <summary>For an AVG5 strategy bound to this one: this strategy's single active (Open) trade, or none / ambiguous. Observation of state only.</summary>
+    public ParentTradeView ActiveTradeView()
+    {
+        var open = _positions.Where(p => p.State == PositionState.Open).ToList();
+        return open.Count == 1 ? new ParentTradeView(StrategyId, open[0].Id, open[0].Right, open[0].Token, open[0].EntryAt)
+            : new ParentTradeView(StrategyId, null, OptionRight.Call, null, null, Ambiguous: open.Count > 1);
+    }
 
     public bool Faulted { get; private set; }
 
@@ -233,6 +254,7 @@ public sealed class StrategyRuntime
             _barAllowsEntries = disposition.EntriesAllowed && id.Verified;
             _barBlock = disposition.BlockReasons;
             if (id.Verified) _basket = frame.Basket;
+            (_activityBlock, ActivityStatus) = EvaluateActivity(frame);
             _dirty = true;
         }
 
@@ -278,6 +300,7 @@ public sealed class StrategyRuntime
             foreach (var p in _positions.Where(p => p.State == PositionState.Open)) RequestExit(p, ExitReason.Protective, input, output);
 
         BreachCheck(input, output);
+        if (ParentBound) SyncParent(input, istTime, output);
         foreach (var p in _positions.Where(p => p.State == PositionState.Open).ToArray()) CheckOptionalExits(p, input, output);
         foreach (var p in _positions.Where(p => p.State == PositionState.Open)) CheckPartialTarget(p, input, output);
 
@@ -307,6 +330,9 @@ public sealed class StrategyRuntime
         var direction = signals.BuyCall == Tri.True && signals.BuyPut != Tri.True ? OptionRight.Call
             : signals.BuyPut == Tri.True && signals.BuyCall != Tri.True ? OptionRight.Put : (OptionRight?)null;
         var reverses = _config.OnOppositeEntrySignal == OnOppositeEntrySignal.ExitThenEnterOpposite;
+
+        // an AVG5 strategy bound to an original trade (Item 2) neither enters nor exits on its own signals: its entry eligibility and its exit follow the original's trade (SyncParent)
+        if (ParentBound) return;
 
         // an opposite signal ends a pending entry of the other direction
         if (direction is { } d)
@@ -360,6 +386,7 @@ public sealed class StrategyRuntime
         { Reject(input, output, right, null, RejectionReason.WarmupIncomplete, $"{_verifiedBars} verified bar(s) evaluated (bar {_barSeq}); {minBars} completed bars are required before an entry"); return false; }
         if (_riskBreached) { Reject(input, output, right, null, RejectionReason.RiskBreach, "daily loss limit breached"); return false; }
         if (_fillsToday >= _config.Risk.MaxDailyTrades) { Reject(input, output, right, null, RejectionReason.RiskBreach, "max daily trades reached"); return false; }
+        if (_activityBlock is { } quiet) { Reject(input, output, right, null, RejectionReason.ActivityFilter, quiet); return false; }
         return true;
     }
 
@@ -465,6 +492,97 @@ public sealed class StrategyRuntime
         Place((q, w.Slot!), w.Right, input, output, w);
     }
 
+    // ---- Item 6: completed-bar futures Activity/s entry filter ----
+
+    static SummaryWindowId WindowOfBars(int bars) => bars switch { 5 => SummaryWindowId.W5, 10 => SummaryWindowId.W10, 50 => SummaryWindowId.W50, _ => SummaryWindowId.W100 };
+
+    static readonly int ActivityHandle = MetricRegistry.Get("fut.activity:raw").Handle;
+
+    /// <summary>
+    /// Entry is allowed when <c>activity(cur) &gt;= floor &amp;&amp; activity(cur) &gt;= activity(baseline) x ratio</c> (the blocking form is <c>cur &lt; floor || cur &lt; baseline x ratio</c>); before <c>BaselineWindowBars</c> completed
+    /// session bars only the floor applies, afterwards an unavailable baseline blocks. A pure function of this bar's frame (the session's own bars only): replayable, no look-ahead, no previous-session mixing.
+    /// </summary>
+    (string? Block, string Status) EvaluateActivity(MarketStateFrame frame)
+    {
+        var f = _options.Activity;
+        if (!f.Enabled) return (null, "activity filter off");
+        var curText = $"{f.CurrentWindowBars}-bar";
+        if (!frame.TryRead(ActivityHandle, WindowOfBars(f.CurrentWindowBars), out var cur) || !double.IsFinite(cur))
+            return ($"futures Activity/s ({curText}) is unavailable", $"activity {curText} unavailable: blocked");
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        if (cur < f.MinimumActivityPerSecond)
+            return (string.Create(inv, $"futures Activity/s {cur:0.##} ({curText}) is below the floor {f.MinimumActivityPerSecond:0.##}"), string.Create(inv, $"activity {curText}={cur:0.##} < floor {f.MinimumActivityPerSecond:0.##}: blocked"));
+        if (frame.Identity.BarSeq < f.BaselineWindowBars)
+            return (null, string.Create(inv, $"activity {curText}={cur:0.##} >= floor {f.MinimumActivityPerSecond:0.##}; baseline needs {f.BaselineWindowBars} bars (bar {frame.Identity.BarSeq}): allowed"));
+        if (!frame.TryRead(ActivityHandle, WindowOfBars(f.BaselineWindowBars), out var baseline) || !double.IsFinite(baseline) || baseline < 0d)
+            return ($"the {f.BaselineWindowBars}-bar futures Activity/s baseline is unavailable", $"activity baseline {f.BaselineWindowBars}-bar unavailable: blocked");
+        var needed = baseline * f.MinimumRelativeActivityRatio;
+        return cur >= needed
+            ? (null, string.Create(inv, $"activity {curText}={cur:0.##} >= floor {f.MinimumActivityPerSecond:0.##} and >= {f.MinimumRelativeActivityRatio:0.##} x baseline {baseline:0.##} = {needed:0.##}: allowed"))
+            : (string.Create(inv, $"futures Activity/s {cur:0.##} ({curText}) is below {f.MinimumRelativeActivityRatio:0.##} x the {f.BaselineWindowBars}-bar baseline {baseline:0.##} = {needed:0.##}"),
+               string.Create(inv, $"activity {curText}={cur:0.##} < {f.MinimumRelativeActivityRatio:0.##} x baseline {baseline:0.##} = {needed:0.##}: blocked"));
+    }
+
+    // ---- Item 2: AVG5 bound to the active trade of its original strategy ----
+
+    /// <summary>
+    /// Pairs this AVG5 strategy with the original's trade, once per input: exits positions whose original trade is no longer the active one (Approach A: its own contract, its own executable quote), cancels a pending order
+    /// or intent of a closed original, and - when the original has an active trade that has not produced an AVG5 entry yet - creates the one eligibility for it. An original that is ambiguous (several open trades) or absent
+    /// creates nothing. Nothing here can block an exit; a protective, risk or terminal exit of this strategy has already been requested above and is never overridden.
+    /// </summary>
+    void SyncParent(ExecutionInput input, TimeOnly istTime, List<PaperEvent> output)
+    {
+        var active = input.Parent?.ActiveTradeId;
+        foreach (var p in _positions.Where(p => p.State == PositionState.Open && p.ParentTradeId is not null && p.ParentTradeId != active).ToArray())
+            RequestExit(p, ExitReason.ParentClosed, input, output);
+
+        if (_pending is { Parent.ParentTradeId: { } pendingTrade } order && pendingTrade != active)
+            Reject(input, output, order.Right, order.Id, RejectionReason.ParentNotActive, "the original trade closed before the AVG5 order filled", cancelPending: true);
+        if (_waiting is { ParentTradeId: { } waitingTrade } && waitingTrade != active) CancelWaiting(input, output, "the original trade closed: its AVG5 eligibility is cancelled");
+
+        if (active is null || input.Parent is not { } parent || _consumedParents.Contains(active) || _waiting is not null || _pending is not null) return;
+        if (_positions.Any(p => p.ParentTradeId == active)) return;
+        // an eligibility is only created while entries are possible at all: a blocked or closed window creates nothing (and so cancels nothing again and again)
+        if (_invalidate is not null || _entryBlock is not null || _riskBreached || _fillsToday >= _config.Risk.MaxDailyTrades || istTime >= _options.Times.EntryCutoff) return;
+        _waiting = new Waiting
+        {
+            Id = $"{_prefix}:{input.SessionId}:{active}", Right = parent.Right, SignalAt = parent.EntryAt ?? input.Now, ReferenceToken = null, ParentTradeId = active, CapturedBarSeq = _barSeq,
+        };
+        output.Add(new EntryIntentCreated($"{_waiting.Id}:intent", StrategyId, _config.Identity.Hash, _barSeq, input.Now, _waiting.Id, parent.Right, null, false, null, null));
+    }
+
+    /// <summary>The AVG5 condition on ONE contract (never across contracts): the contract's price (live mid, or its last traded price under the captured-average rule) is strictly below that contract's completed-bar average.</summary>
+    bool Avg5ParentCondition(string token, ExecutionInput input, out double compared, out double average, out string kind)
+    {
+        compared = 0d; average = 0d;
+        kind = _config.Avg5Rule == Avg5Rule.LtpBelowCapturedAverage ? "last traded price" : "live mid";
+        if (QuoteOf(token) is not { } q || !Fresh(q, input.Now) || q.Bid <= 0d || q.Ask < q.Bid) return false;
+        var a = input.Averages.FirstOrDefault(x => x.Token == token && x.BarSeq == _barSeq);
+        if (a?.Average is not { } v || !double.IsFinite(v) || v <= 0d) return false;
+        var price = _config.Avg5Rule == Avg5Rule.LtpBelowCapturedAverage ? q.Last : (q.Bid + q.Ask) / 2d;
+        if (price is not { } x || !double.IsFinite(x) || x <= 0d) return false;
+        compared = x; average = v;
+        return x < v;
+    }
+
+    /// <summary>Evaluates the bound intent on every cycle while its original trade is active: the contract is chosen by the existing premium rule NOW, and the Avg5 condition is tested on that same contract.</summary>
+    void AdvanceParentBound(Waiting w, ExecutionInput input, List<PaperEvent> output)
+    {
+        if (input.Parent?.ActiveTradeId != w.ParentTradeId) { WaitReason = "the original trade is no longer active"; return; }
+        if (_config.Filters.MinCompletedBars is { } minBars && (_verifiedBars < minBars || _barSeq < minBars)) { WaitReason = $"warm-up: {_verifiedBars} verified bar(s) of the {minBars} required"; return; }
+        if (_activityBlock is { } quiet) { WaitReason = $"entries blocked by the futures Activity/s filter ({quiet})"; return; }
+        var selection = Select(w.Right, input, w.RetryAfter);
+        if (selection.Best is not { } pick) { WaitReason = $"no executable contract yet ({selection.Reason}: {selection.Why})"; return; }
+        if (!Avg5ParentCondition(pick.Quote.Token, input, out var compared, out var average, out var kind))
+        {
+            WaitReason = average > 0d ? $"Avg5 price condition not satisfied: the {kind} of {pick.Quote.Token} is not below its average"
+                : $"Avg5 unavailable for {pick.Quote.Token}: no fresh coherent quote or no average for the latest bar";
+            return;
+        }
+
+        Place(pick, w.Right, input, output, w);
+    }
+
     void AdvanceWaiting(ExecutionInput input, TimeOnly istTime, List<PaperEvent> output)
     {
         WaitReason = _pending is { } order ? $"order for {order.Token} is waiting for a qualifying fill quote{(order.Obstacle is { } obstacle ? $" (obstacle: {obstacle})" : "")}, expires {order.ExpiresAt:O}" : null;
@@ -480,7 +598,8 @@ public sealed class StrategyRuntime
             return;
         }
 
-        if (CapturesAverage) AdvanceCaptured(w, input, output);
+        if (ParentBound) AdvanceParentBound(w, input, output);
+        else if (CapturesAverage) AdvanceCaptured(w, input, output);
         else if (_config.Timing == EntryTiming.Avg5Pullback)
         {
             var mid = 0d; var average = 0d;
@@ -585,6 +704,7 @@ public sealed class StrategyRuntime
 
         _pending = null; _waiting = null; _basket = null; _barAllowsEntries = false;
         _contaminatedBar = 0; _contaminationCause = null; _windowBlock = null;
+        _consumedParents.Clear(); _activityBlock = null; ActivityStatus = null;
         _day = input.TradeDate; _realizedToday = 0m; _fillsToday = 0; _riskBreached = false; _dirty = true;
         var schedules = _options.CostSchedules.Where(s => string.Equals(s.Version, _config.FeeSchedule, StringComparison.Ordinal)).ToArray();
         _costs = new CostModel(new CostsConfig { Schedules = schedules }, input.TradeDate);          // throws (=> this strategy faults) when the schedule is not effective on the date
@@ -741,7 +861,17 @@ public sealed class StrategyRuntime
             var mid = 0d; var average = 0d;
             var reference = it.Parent?.ReferenceToken;
             double? ltp = null;
-            if (it.Parent is { CapturedAverage: { } captured } intent)
+            Avg5ParentPaired? paired = null;
+            if (it.Parent is { ParentTradeId: { } boundTrade })
+            {
+                // Item 2: re-validate at the fill that the original trade is still the active one and the same contract still satisfies the AVG5 condition
+                if (input.Parent?.ActiveTradeId != boundTrade) { Reject(input, output, it.Right, it.Id, RejectionReason.ParentNotActive, "the original trade closed before the AVG5 order filled", cancelPending: true); return; }
+                if (!Avg5ParentCondition(it.Token, input, out var compared, out average, out var kind)) { DropOrder(input, output, RejectionReason.Avg5NotMet, $"the {kind} of {it.Token} is no longer below its Avg5 at the fill, or either is unavailable", keepIntent: true); return; }
+                mid = compared; ltp = null;
+                paired = new Avg5ParentPaired($"{it.Id}:paired", StrategyId, _config.Identity.Hash, _barSeq, input.Now, it.Id, input.Parent.StrategyId, boundTrade, input.Parent.Token ?? string.Empty, input.Parent.Right,
+                    input.Parent.EntryAt ?? input.Now, it.Token, it.Strike, it.Expiry, it.Quantity, input.Parent.EntryAt is { } pe ? Math.Max(0d, (input.Now - pe).TotalSeconds) : 0d, compared, average, kind);
+            }
+            else if (it.Parent is { CapturedAverage: { } captured } intent)
             {
                 if (!LtpBelowCaptured(intent, input, out var last)) { DropOrder(input, output, RejectionReason.Avg5NotMet, "the contract's last traded price is no longer below the captured Avg5, or is unavailable", keepIntent: true); return; }
                 ltp = last; mid = (q.Bid + q.Ask) / 2d; average = captured;
@@ -753,9 +883,11 @@ public sealed class StrategyRuntime
                 Id = it.Id, Right = it.Right, Token = it.Token, Strike = it.Strike, Expiry = it.Expiry, Quantity = it.Quantity, EntryPrice = price, EntryFees = fees, FillBarSeq = _barSeq, Peak = price, EntryAt = input.Now,
                 Remaining = it.Quantity, EntryFeesRemaining = fees,
             };
+            if (paired is not null) { pos.ParentTradeId = it.Parent!.ParentTradeId; _consumedParents.Add(pos.ParentTradeId!); }
             _positions.Add(pos);
             _pending = null;
             output.Add(new EntryFilled($"{it.Id}:filled", StrategyId, _config.Identity.Hash, _barSeq, input.Now, it.Id, pos.Id, it.Right, it.Token, it.Quantity, price, fees, q.AvailableAt, q.SourceTickId, q.AskQty));
+            if (paired is not null) output.Add(paired);
             if (reference is not null)
                 output.Add(new Avg5EntryEvidence($"{it.Id}:avg5", StrategyId, _config.Identity.Hash, _barSeq, input.Now, pos.Id, it.Parent!.SignalAt, reference, mid, average, ltp is null ? _barSeq : it.Parent.CapturedBarSeq, it.Token, (input.Now - it.Parent.SignalAt).TotalSeconds, ltp));
             AssignPartialTarget(pos, it.LotSize, input, output);
