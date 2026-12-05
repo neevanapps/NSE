@@ -191,6 +191,7 @@ public sealed class ExecutionCoordinator(
         }
 
         var conditions = Describe(observer, safety, end);
+        LogProtectionEpisode(safety, end);
         alerts.Update(conditions);
         if (end - _heartbeatAt < options.HeartbeatInterval) return;
         var engine = _engine;
@@ -585,6 +586,47 @@ public sealed class ExecutionCoordinator(
         if (_marks is null || now - _marksAt < TimeSpan.FromSeconds(1)) return;
         _marksAt = now;
         await _marks.TickAsync(ct);                 // contains its own failures
+    }
+
+    string? _episodeReason;
+    DateTimeOffset _episodeStart;
+    HashSet<string> _episodeOpen = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Item 7.1 diagnostics. A protective flatten episode (the engine is asked to exit every open position) is logged when it starts, when each position it covers leaves the open set (with the time since the request)
+    /// and when it ends, so an operator can prove from the log that a dashboard "ProtectionOutstanding" interval was a transient episode that resolved (every covered position closed) and not a stuck exit.
+    /// One line per transition, never per cycle. Read only.
+    /// </summary>
+    void LogProtectionEpisode(SafetyState safety, DateTimeOffset now)
+    {
+        var engine = _engine;
+        if (engine is null) return;
+        var open = engine.Runtimes.SelectMany(r => r.Positions()).Where(p => p.State is PositionState.Open or PositionState.ExitPending or PositionState.Unresolved).ToList();
+        if (safety.Flatten is { } reason)
+        {
+            if (_episodeReason is null)
+            {
+                _episodeReason = reason; _episodeStart = now; _episodeOpen = open.Select(p => p.PositionId).ToHashSet(StringComparer.Ordinal);
+                log?.LogWarning("ProtectionEpisode started reason={Reason} positions={Count} [{Positions}]", reason, open.Count,
+                    string.Join("; ", open.Select(p => $"{p.StrategyId} {p.PositionId} {p.Token} x{p.RemainingQuantity} {p.State} exit={p.ExitReason}")));
+            }
+            else
+            {
+                if (_episodeReason != reason) { log?.LogWarning("ProtectionEpisode reason changed from {Old} to {New} after {Seconds:0.0}s", _episodeReason, reason, (now - _episodeStart).TotalSeconds); _episodeReason = reason; }
+                var now_open = open.Select(p => p.PositionId).ToHashSet(StringComparer.Ordinal);
+                foreach (var gone in _episodeOpen.Where(id => !now_open.Contains(id)).ToList())
+                {
+                    log?.LogInformation("ProtectionEpisode position {PositionId} closed {Seconds:0.0}s after the flatten request (reason {Reason})", gone, (now - _episodeStart).TotalSeconds, reason);
+                    _episodeOpen.Remove(gone);
+                }
+            }
+        }
+        else if (_episodeReason is { } ended)
+        {
+            log?.LogInformation("ProtectionEpisode ended after {Seconds:0.0}s (reason was {Reason}); positions still open: {Remaining} [{Positions}]", (now - _episodeStart).TotalSeconds, ended, open.Count,
+                string.Join("; ", open.Select(p => $"{p.StrategyId} {p.PositionId} {p.State}")));
+            _episodeReason = null; _episodeOpen.Clear();
+        }
     }
 
     Dictionary<string, string> Describe(ObserverState observer, SafetyState safety, DateTimeOffset now)
