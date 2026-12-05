@@ -146,9 +146,9 @@ public static class MetricRegistry
         const string depthInvDesc = "Futures Depth Imbalance L5 in the Dashboard's INVERTED display convention (value = -raw; zero stays zero, never negative zero). Derived exactly once, in MarketStateFrameBuilder, from fut.depth_imb_l5; the raw metric is unchanged.";
         Add("fut.depth_imb_l5_inv:raw", MetricUnit.Quantity, MetricDirection.Level, MetricKind.Raw, false, depthInvDesc, "Unknown exactly when fut.depth_imb_l5:raw is Unknown.");
         Add("fut.depth_imb_l5_inv:pct", MetricUnit.Percent, MetricDirection.Level, MetricKind.Pct, false, depthInvDesc, "Unknown exactly when fut.depth_imb_l5:pct is Unknown.");
-        Add("fut.ofi5:raw", MetricUnit.Quantity, MetricDirection.Level, MetricKind.Raw, false, "Futures Top-5 order-flow imbalance OFI5 = sum net / sum gross over the window (raw = the fraction).", depthAvail);
+        Add("fut.ofi5:raw", MetricUnit.Quantity, MetricDirection.Level, MetricKind.Raw, false, "Futures Top-5 order-flow imbalance OFI5: the window's summed NET flow (raw); the pct form is sum net / sum gross x 100.", depthAvail);
         Add("fut.ofi5:pct", MetricUnit.Percent, MetricDirection.Level, MetricKind.Pct, false, "Futures OFI5 as a percentage.", depthAvail);
-        Add("opt.total.ofi5.dir:raw", MetricUnit.Quantity, MetricDirection.CeMinusPe, MetricKind.Raw, false, "Market Summary TOTAL (ATM basket) grid OFI5 Dir = (sum CE net - sum PE net) / (sum CE gross + sum PE gross).", depthAvail);
+        Add("opt.total.ofi5.dir:raw", MetricUnit.Quantity, MetricDirection.CeMinusPe, MetricKind.Raw, false, "Market Summary TOTAL (ATM basket) grid OFI5 Dir: sum CE net - sum PE net (raw); the pct form is that over (sum CE gross + sum PE gross) x 100.", depthAvail);
         Add("opt.total.ofi5.dir:pct", MetricUnit.Percent, MetricDirection.CeMinusPe, MetricKind.Pct, false, "Market Summary TOTAL (ATM basket) grid OFI5 Dir as a percentage.", depthAvail);
     }
 

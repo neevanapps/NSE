@@ -265,8 +265,16 @@ public class TotalStrategiesTests
     [Fact]
     public void AtLeast_HoldsLeafConditionsOnly_AndCannotBeMixedWithOtherNodeKinds()
     {
-        var nested = Tree("{ \"atLeast\": 1, \"onUnknown\": \"Unknown\", \"of\": [ { \"op\": \"AND\", \"items\": [] }, { \"metric\": \"opt.total.price.dir:raw\", \"window\": \"5\", \"cmp\": \">\", \"value\": 0 } ] }");
-        Assert.Contains(StrategyConfigParser.Parse(nested).Errors, e => e.Message.Contains("leaf conditions only"));
+        const string leaf = "{ \"metric\": \"opt.total.price.dir:raw\", \"window\": \"5\", \"cmp\": \">\", \"value\": 0 }";
+        // atLeast/2: an item may be a family agreement = an AND of leaves; an OR group, a nested group or another count is refused
+        var orGroup = Tree("{ \"atLeast\": 1, \"onUnknown\": \"Unknown\", \"of\": [ { \"op\": \"OR\", \"items\": [ " + leaf + " ] }, " + leaf + " ] }");
+        Assert.Contains(StrategyConfigParser.Parse(orGroup).Errors, e => e.Message.Contains("AND of leaf conditions only"));
+        var deeper = Tree("{ \"atLeast\": 1, \"onUnknown\": \"Unknown\", \"of\": [ { \"op\": \"AND\", \"items\": [ { \"op\": \"AND\", \"items\": [ " + leaf + " ] } ] }, " + leaf + " ] }");
+        Assert.Contains(StrategyConfigParser.Parse(deeper).Errors, e => e.Message.Contains("AND of leaf conditions only"));
+        var count = Tree("{ \"atLeast\": 1, \"onUnknown\": \"Unknown\", \"of\": [ { \"atLeast\": 1, \"onUnknown\": \"Unknown\", \"of\": [ " + leaf + ", " + leaf + " ] }, " + leaf + " ] }");
+        Assert.Contains(StrategyConfigParser.Parse(count).Errors, e => e.Message.Contains("another count"));
+        var agreement = Tree("{ \"atLeast\": 1, \"onUnknown\": \"Unknown\", \"of\": [ { \"op\": \"AND\", \"items\": [ " + leaf + ", " + leaf.Replace("\"5\"", "\"10\"") + " ] }, " + leaf + " ] }");
+        Assert.True(StrategyConfigParser.Parse(agreement).IsValid, string.Join("; ", StrategyConfigParser.Parse(agreement).Errors));
         var mixed = Tree("{ \"atLeast\": 1, \"op\": \"AND\", \"onUnknown\": \"Unknown\", \"of\": [] }");
         Assert.Contains(StrategyConfigParser.Parse(mixed).Errors, e => e.Message.Contains("exactly one of"));
         var badLeaf = Tree("{ \"atLeast\": 1, \"onUnknown\": \"Unknown\", \"of\": [ { \"metric\": \"nope\", \"window\": \"5\", \"cmp\": \">\", \"value\": 0 }, { \"metric\": \"opt.total.price.dir:raw\", \"window\": \"5\", \"cmp\": \">\", \"value\": 0 } ] }");
@@ -317,7 +325,9 @@ public class TotalStrategiesTests
     [Fact]
     public void Registry_OriginalHandlesAreUntouched_TheInvertedAliasIsAppendedAtTheEnd()
     {
-        Assert.Equal(286, MetricRegistry.Count);
+        Assert.Equal(294, MetricRegistry.Count);
+        Assert.Equal("fut.depth_imb_l5:raw", MetricRegistry.Specs[286].Id);          // appended after the inverted MicroDev aliases (Improvement Plan Items 3 and 5)
+        Assert.Equal("opt.total.ofi5.dir:pct", MetricRegistry.Specs[293].Id);
         Assert.Equal("vix.fresh", MetricRegistry.Specs[283].Id);
         Assert.Equal("opt.total.microdev_inv.dir:raw", MetricRegistry.Specs[284].Id);
         Assert.Equal("opt.total.microdev_inv.dir:pct", MetricRegistry.Specs[285].Id);

@@ -76,7 +76,10 @@ public class ObserverFreshnessCoordinatorTests
     internal static CompiledStrategy Shipped(string id) => ExecutionSetup.Load(new ExecutionServiceOptions
     {
         Enabled = true, StrategyDirectory = "paper-engine-v2-strategies/execution-service", CostScheduleVersion = "npt1-frozen-fees-v1", BrokeragePerOrder = 0m,
-    }, AppContext.BaseDirectory).Strategies.Single(s => s.Config.Identity.StrategyId == id);
+    }, AppContext.BaseDirectory).Strategies.Single(s => s.Config.Identity.StrategyId == id) is var loaded ? Standalone(loaded) : throw new InvalidOperationException();
+
+    /// <summary>The AVG5 mechanics tests exercise ONE strategy in isolation: the shipped AVG5 variants are bound to an original strategy (Improvement Plan Item 2), which is tested separately, so the binding is removed here.</summary>
+    internal static CompiledStrategy Standalone(CompiledStrategy c) => c.Config.Avg5Parent is null ? c : CompiledStrategy.Compile(c.Config with { Avg5Parent = null });
 
     /// <summary>A frame carrying the metrics the shipped entry rules read: <paramref name="direction"/> +1 satisfies buyCall, -1 buyPut, 0 neither.</summary>
     internal static MarketStateFrame Frame(int seq, int direction)
@@ -89,6 +92,12 @@ public class ObserverFreshnessCoordinatorTests
         };
         foreach (var name in new[] { "price", "enriched", "oi", "microdev_inv", "ofi", "activity" })
             metrics.Add(new(FrameFixtures.H($"opt.total.{name}.dir:raw"), SummaryWindowId.W5, direction * 10));
+        // the redesigned TOTAL_VOTE_5_OF_6 (Improvement Plan Item 3): dual-window families also read the 10-bar direction; Delta Chg% and OFI5 are voting families
+        foreach (var name in new[] { "price", "enriched", "delta", "ofi5" })
+        {
+            metrics.Add(new(FrameFixtures.H($"opt.total.{name}.dir:raw"), SummaryWindowId.W5, direction * 10));
+            metrics.Add(new(FrameFixtures.H($"opt.total.{name}.dir:raw"), SummaryWindowId.W10, direction * 10));
+        }
         var end = FrameFixtures.End(seq);
         var quotes = ExecFixtures.Default.Select(q => new QuoteSnapshot(q.Token, q.Bid, q.Ask, q.Qty, q.Qty, end.AddMilliseconds(-q.AgeMs), 5_000 + seq)).ToList();
         return MarketStateFrame.Create(FrameFixtures.Identity(1, seq, end, null, 0, true), FrameFixtures.BasketId(), metrics, quotes, [], new VixAvailability(end.AddSeconds(-2), 2, "Fresh"));

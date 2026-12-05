@@ -131,7 +131,7 @@ public class ExecutionServicePureTests
     }
 
     [Fact]
-    public void ShippedSettings_AreDisabled_Valid_AndLoadExactlyTheSixApprovedStrategies()
+    public void ShippedSettings_AreDisabled_Valid_AndLoadExactlyTheTenApprovedStrategies()
     {
         var o = Shipped();
         Assert.False(o.Enabled);
@@ -139,7 +139,7 @@ public class ExecutionServicePureTests
         Assert.Equal((new TimeOnly(15, 0), new TimeOnly(15, 8), new TimeOnly(15, 10), TimeSpan.FromSeconds(30), TimeSpan.Zero),
             (o.Times.EntryCutoff, o.Times.LiquidationStart, o.Times.LiquidationDeadline, o.ObserverHeartbeatStale, o.FlattenGrace));
         var setup = ExecutionSetup.Load(o, TradingModelTests.RepoRoot());
-        Assert.Equal(["PRICE_FLOW_DELTA_5_10", "PRICE_FLOW_DELTA_5_10_AVG5", "TOTAL_ACTIVITY_5_10", "TOTAL_ACTIVITY_5_10_AVG5", "TOTAL_VOTE_5_OF_6", "TOTAL_VOTE_5_OF_6_AVG5"],
+        Assert.Equal(["FUT_DEPTH_L5_5_10", "FUT_DEPTH_L5_5_10_AVG5", "FUT_OPT_VOTE_7_OF_9", "FUT_OPT_VOTE_7_OF_9_AVG5", "PRICE_FLOW_DELTA_5_10", "PRICE_FLOW_DELTA_5_10_AVG5", "TOTAL_ACTIVITY_5_10", "TOTAL_ACTIVITY_5_10_AVG5", "TOTAL_VOTE_5_OF_6", "TOTAL_VOTE_5_OF_6_AVG5"],
             setup.Strategies.Select(s => s.Config.Identity.StrategyId).Order(StringComparer.Ordinal));
         Assert.Equal(["TOTAL_VOTE_4_OF_6"], setup.Disabled.Select(c => c.Identity.StrategyId));
     }
@@ -760,7 +760,7 @@ public sealed class DisabledPaperPathTests
 public sealed class ExecutionServicePackagingTests
 {
     [Fact]
-    public void The_shipped_strategy_directory_is_copied_to_the_output_and_loads_six_enabled_strategies()
+    public void The_shipped_strategy_directory_is_copied_to_the_output_and_loads_ten_enabled_strategies()
     {
         var options = new NiftySignal.ExecutionService.ExecutionServiceOptions
         {
@@ -769,7 +769,7 @@ public sealed class ExecutionServicePackagingTests
 
         var setup = NiftySignal.ExecutionService.ExecutionSetup.Load(options, AppContext.BaseDirectory);
 
-        Assert.Equal(["PRICE_FLOW_DELTA_5_10", "PRICE_FLOW_DELTA_5_10_AVG5", "TOTAL_ACTIVITY_5_10", "TOTAL_ACTIVITY_5_10_AVG5", "TOTAL_VOTE_5_OF_6", "TOTAL_VOTE_5_OF_6_AVG5"], setup.Strategies.Select(s => s.Config.Identity.StrategyId).Order(StringComparer.Ordinal));
+        Assert.Equal(["FUT_DEPTH_L5_5_10", "FUT_DEPTH_L5_5_10_AVG5", "FUT_OPT_VOTE_7_OF_9", "FUT_OPT_VOTE_7_OF_9_AVG5", "PRICE_FLOW_DELTA_5_10", "PRICE_FLOW_DELTA_5_10_AVG5", "TOTAL_ACTIVITY_5_10", "TOTAL_ACTIVITY_5_10_AVG5", "TOTAL_VOTE_5_OF_6", "TOTAL_VOTE_5_OF_6_AVG5"], setup.Strategies.Select(s => s.Config.Identity.StrategyId).Order(StringComparer.Ordinal));
         Assert.Equal("TOTAL_VOTE_4_OF_6", Assert.Single(setup.Disabled).Identity.StrategyId);
     }
 }

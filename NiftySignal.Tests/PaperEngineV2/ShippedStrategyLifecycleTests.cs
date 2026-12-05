@@ -26,7 +26,7 @@ public class ShippedStrategyLifecycleTests
         while (d is not null && !File.Exists(Path.Combine(d.FullName, "NiftySignal.slnx"))) d = d.Parent;
         var r = StrategyConfigParser.Parse(File.ReadAllText(Path.Combine(d!.FullName, "paper-engine-v2-strategies", "execution-service", id + ".json")));
         Assert.True(r.IsValid, string.Join("; ", r.Errors));
-        return CompiledStrategy.Compile(r.Config!);
+        return ObserverFreshnessCoordinatorTests.Standalone(CompiledStrategy.Compile(r.Config!));
     }
 
     sealed class Session
@@ -50,6 +50,13 @@ public class ShippedStrategyLifecycleTests
             var end = End(seq);
             var metrics = VoteIds.Select(v => new MetricValue(H(v), SummaryWindowId.W5, direction)).ToList();
             metrics.Add(new MetricValue(H("opt.total.activity.dir:raw"), SummaryWindowId.W10, direction));
+            // the redesigned vote (Improvement Plan Item 3) also reads the 10-bar direction of its dual-window families, plus Delta Chg% and OFI5
+            foreach (var family in new[] { "price", "enriched", "delta", "ofi5" })
+            {
+                metrics.Add(new MetricValue(H($"opt.total.{family}.dir:raw"), SummaryWindowId.W5, direction));
+                metrics.Add(new MetricValue(H($"opt.total.{family}.dir:raw"), SummaryWindowId.W10, direction));
+            }
+
             metrics.Add(new MetricValue(H("opt.total.coverage_full"), SummaryWindowId.W5, 1));
             metrics.Add(new MetricValue(H("opt.total.coverage_full"), SummaryWindowId.W10, 1));
             metrics.Add(new MetricValue(H("vix.fresh"), SummaryWindowId.W5, 1));
@@ -57,7 +64,7 @@ public class ShippedStrategyLifecycleTests
             metrics.Add(new MetricValue(H("fut.coverage_full"), SummaryWindowId.W5, 1));
             metrics.Add(new MetricValue(H("fut.coverage_full"), SummaryWindowId.W10, 1));
             var quotes = ExecFixtures.Default.Select(q => new QuoteSnapshot(q.Token, q.Bid, q.Ask, q.Qty, q.Qty, end.AddMilliseconds(-q.AgeMs), 5_000 + seq)).ToList();
-            var frame = MarketStateFrame.Create(Identity(1, seq, end), BasketId(), metrics, quotes, [], new VixAvailability(end.AddSeconds(-2), 2, "Fresh"));
+            var frame = MarketStateFrame.Create(Identity(1, seq, end), BasketId(), metrics.GroupBy(m => (m.Handle, m.Window)).Select(g => g.First()).ToList(), quotes, [], new VixAvailability(end.AddSeconds(-2), 2, "Fresh"));
             Engine.Step(ExecutionInput.FromFrame(frame, _previous, ExecFixtures.Allowed) with { Safety = SafetyState.Healthy, Averages = _captures ? [.. ExecFixtures.Default.Select(q => new ContractAverage(q.Token, 500, seq))] : [] });
             _previous = frame;
         }

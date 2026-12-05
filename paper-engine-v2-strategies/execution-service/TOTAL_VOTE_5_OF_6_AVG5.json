@@ -1,7 +1,7 @@
 {
   "schema": "pev2-strategy/1",
   "strategyId": "TOTAL_VOTE_5_OF_6_AVG5",
-  "version": 1,
+  "version": 2,
   "enabled": true,
   "sourceModel": "fixed13650-summary-v1",
   "entry": {
@@ -15,20 +15,48 @@
           "value": 1
         },
         {
+          "metric": "opt.total.coverage_full",
+          "window": "10",
+          "cmp": "==",
+          "value": 1
+        },
+        {
           "atLeast": 5,
           "onUnknown": "Unknown",
           "of": [
             {
-              "metric": "opt.total.price.dir:raw",
-              "window": "5",
-              "cmp": ">",
-              "value": 0
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.price.dir:raw",
+                  "window": "5",
+                  "cmp": ">",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.price.dir:raw",
+                  "window": "10",
+                  "cmp": ">",
+                  "value": 0
+                }
+              ]
             },
             {
-              "metric": "opt.total.enriched.dir:raw",
-              "window": "5",
-              "cmp": ">",
-              "value": 0
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.enriched.dir:raw",
+                  "window": "5",
+                  "cmp": ">",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.enriched.dir:raw",
+                  "window": "10",
+                  "cmp": ">",
+                  "value": 0
+                }
+              ]
             },
             {
               "metric": "opt.total.oi.dir:raw",
@@ -37,22 +65,44 @@
               "value": 0
             },
             {
-              "metric": "opt.total.microdev_inv.dir:raw",
-              "window": "5",
-              "cmp": ">",
-              "value": 0
-            },
-            {
-              "metric": "opt.total.ofi.dir:raw",
-              "window": "5",
-              "cmp": ">",
-              "value": 0
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.delta.dir:raw",
+                  "window": "5",
+                  "cmp": ">",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.delta.dir:raw",
+                  "window": "10",
+                  "cmp": ">",
+                  "value": 0
+                }
+              ]
             },
             {
               "metric": "opt.total.activity.dir:raw",
               "window": "5",
               "cmp": ">",
               "value": 0
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.ofi5.dir:raw",
+                  "window": "5",
+                  "cmp": ">",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.ofi5.dir:raw",
+                  "window": "10",
+                  "cmp": ">",
+                  "value": 0
+                }
+              ]
             }
           ]
         }
@@ -68,20 +118,48 @@
           "value": 1
         },
         {
+          "metric": "opt.total.coverage_full",
+          "window": "10",
+          "cmp": "==",
+          "value": 1
+        },
+        {
           "atLeast": 5,
           "onUnknown": "Unknown",
           "of": [
             {
-              "metric": "opt.total.price.dir:raw",
-              "window": "5",
-              "cmp": "<",
-              "value": 0
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.price.dir:raw",
+                  "window": "5",
+                  "cmp": "<",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.price.dir:raw",
+                  "window": "10",
+                  "cmp": "<",
+                  "value": 0
+                }
+              ]
             },
             {
-              "metric": "opt.total.enriched.dir:raw",
-              "window": "5",
-              "cmp": "<",
-              "value": 0
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.enriched.dir:raw",
+                  "window": "5",
+                  "cmp": "<",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.enriched.dir:raw",
+                  "window": "10",
+                  "cmp": "<",
+                  "value": 0
+                }
+              ]
             },
             {
               "metric": "opt.total.oi.dir:raw",
@@ -90,22 +168,44 @@
               "value": 0
             },
             {
-              "metric": "opt.total.microdev_inv.dir:raw",
-              "window": "5",
-              "cmp": "<",
-              "value": 0
-            },
-            {
-              "metric": "opt.total.ofi.dir:raw",
-              "window": "5",
-              "cmp": "<",
-              "value": 0
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.delta.dir:raw",
+                  "window": "5",
+                  "cmp": "<",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.delta.dir:raw",
+                  "window": "10",
+                  "cmp": "<",
+                  "value": 0
+                }
+              ]
             },
             {
               "metric": "opt.total.activity.dir:raw",
               "window": "5",
               "cmp": "<",
               "value": 0
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.ofi5.dir:raw",
+                  "window": "5",
+                  "cmp": "<",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.ofi5.dir:raw",
+                  "window": "10",
+                  "cmp": "<",
+                  "value": 0
+                }
+              ]
             }
           ]
         }
@@ -208,5 +308,6 @@
       }
     ]
   },
-  "entryTiming": "Avg5Pullback"
+  "entryTiming": "Avg5Pullback",
+  "avg5Parent": "TOTAL_VOTE_5_OF_6"
 }

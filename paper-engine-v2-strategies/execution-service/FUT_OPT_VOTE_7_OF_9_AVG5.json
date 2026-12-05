@@ -1,0 +1,439 @@
+{
+  "schema": "pev2-strategy/1",
+  "strategyId": "FUT_OPT_VOTE_7_OF_9_AVG5",
+  "version": 1,
+  "enabled": true,
+  "sourceModel": "fixed13650-summary-v1",
+  "entry": {
+    "buyCall": {
+      "op": "AND",
+      "items": [
+        {
+          "metric": "opt.total.coverage_full",
+          "window": "5",
+          "cmp": "==",
+          "value": 1
+        },
+        {
+          "metric": "opt.total.coverage_full",
+          "window": "10",
+          "cmp": "==",
+          "value": 1
+        },
+        {
+          "metric": "fut.coverage_full",
+          "window": "5",
+          "cmp": "==",
+          "value": 1
+        },
+        {
+          "metric": "fut.coverage_full",
+          "window": "10",
+          "cmp": "==",
+          "value": 1
+        },
+        {
+          "atLeast": 7,
+          "onUnknown": "Unknown",
+          "of": [
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "fut.enriched:raw",
+                  "window": "5",
+                  "cmp": ">",
+                  "value": 0
+                },
+                {
+                  "metric": "fut.enriched:raw",
+                  "window": "10",
+                  "cmp": ">",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "fut.depth_imb_l5_inv:raw",
+                  "window": "5",
+                  "cmp": ">",
+                  "value": 0
+                },
+                {
+                  "metric": "fut.depth_imb_l5_inv:raw",
+                  "window": "10",
+                  "cmp": ">",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "fut.ofi5:raw",
+                  "window": "5",
+                  "cmp": ">",
+                  "value": 0
+                },
+                {
+                  "metric": "fut.ofi5:raw",
+                  "window": "10",
+                  "cmp": ">",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.price.dir:raw",
+                  "window": "5",
+                  "cmp": ">",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.price.dir:raw",
+                  "window": "10",
+                  "cmp": ">",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.enriched.dir:raw",
+                  "window": "5",
+                  "cmp": ">",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.enriched.dir:raw",
+                  "window": "10",
+                  "cmp": ">",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "metric": "opt.total.oi.dir:raw",
+              "window": "5",
+              "cmp": ">",
+              "value": 0
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.delta.dir:raw",
+                  "window": "5",
+                  "cmp": ">",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.delta.dir:raw",
+                  "window": "10",
+                  "cmp": ">",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "metric": "opt.total.activity.dir:raw",
+              "window": "5",
+              "cmp": ">",
+              "value": 0
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.ofi5.dir:raw",
+                  "window": "5",
+                  "cmp": ">",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.ofi5.dir:raw",
+                  "window": "10",
+                  "cmp": ">",
+                  "value": 0
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "buyPut": {
+      "op": "AND",
+      "items": [
+        {
+          "metric": "opt.total.coverage_full",
+          "window": "5",
+          "cmp": "==",
+          "value": 1
+        },
+        {
+          "metric": "opt.total.coverage_full",
+          "window": "10",
+          "cmp": "==",
+          "value": 1
+        },
+        {
+          "metric": "fut.coverage_full",
+          "window": "5",
+          "cmp": "==",
+          "value": 1
+        },
+        {
+          "metric": "fut.coverage_full",
+          "window": "10",
+          "cmp": "==",
+          "value": 1
+        },
+        {
+          "atLeast": 7,
+          "onUnknown": "Unknown",
+          "of": [
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "fut.enriched:raw",
+                  "window": "5",
+                  "cmp": "<",
+                  "value": 0
+                },
+                {
+                  "metric": "fut.enriched:raw",
+                  "window": "10",
+                  "cmp": "<",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "fut.depth_imb_l5_inv:raw",
+                  "window": "5",
+                  "cmp": "<",
+                  "value": 0
+                },
+                {
+                  "metric": "fut.depth_imb_l5_inv:raw",
+                  "window": "10",
+                  "cmp": "<",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "fut.ofi5:raw",
+                  "window": "5",
+                  "cmp": "<",
+                  "value": 0
+                },
+                {
+                  "metric": "fut.ofi5:raw",
+                  "window": "10",
+                  "cmp": "<",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.price.dir:raw",
+                  "window": "5",
+                  "cmp": "<",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.price.dir:raw",
+                  "window": "10",
+                  "cmp": "<",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.enriched.dir:raw",
+                  "window": "5",
+                  "cmp": "<",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.enriched.dir:raw",
+                  "window": "10",
+                  "cmp": "<",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "metric": "opt.total.oi.dir:raw",
+              "window": "5",
+              "cmp": "<",
+              "value": 0
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.delta.dir:raw",
+                  "window": "5",
+                  "cmp": "<",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.delta.dir:raw",
+                  "window": "10",
+                  "cmp": "<",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "metric": "opt.total.activity.dir:raw",
+              "window": "5",
+              "cmp": "<",
+              "value": 0
+            },
+            {
+              "op": "AND",
+              "items": [
+                {
+                  "metric": "opt.total.ofi5.dir:raw",
+                  "window": "5",
+                  "cmp": "<",
+                  "value": 0
+                },
+                {
+                  "metric": "opt.total.ofi5.dir:raw",
+                  "window": "10",
+                  "cmp": "<",
+                  "value": 0
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "exit": {
+    "mechanism": "OppositeSignalOrSessionEnd",
+    "onOppositeEntrySignal": "ExitThenEnterOpposite"
+  },
+  "filters": {
+    "entryFrom": "09:20:00",
+    "entryBefore": "15:00:00",
+    "requireFreshVix": false,
+    "minCompletedBars": 20
+  },
+  "instrument": {
+    "basket": "SignalTimeAtmPm2",
+    "premium": {
+      "min": 100,
+      "max": 150
+    },
+    "rank": "PremiumProximityThenCentreDistanceThenStrikeThenToken"
+  },
+  "execution": {
+    "fillQuote": "AsOfEligibleBarEnd",
+    "entryPrice": "Ask",
+    "exitPrice": "Bid",
+    "slippage": {
+      "entry": 0.1,
+      "exit": 0.1
+    },
+    "latencyMs": 0,
+    "maxQuoteAgeMs": 2000,
+    "maxSpread": {
+      "fraction": 0.02
+    },
+    "entryOrderLifetimeMs": 60000,
+    "maxProcessingLagMs": 5000,
+    "fillMode": "AllOrNone"
+  },
+  "quantity": {
+    "lots": 2
+  },
+  "capital": {
+    "virtualCapital": 50000
+  },
+  "position": {
+    "maxConcurrent": 1
+  },
+  "risk": {
+    "maxDailyLoss": 1500,
+    "maxDailyTrades": 5,
+    "onBreach": {
+      "blockEntries": true,
+      "liquidation": "None"
+    }
+  },
+  "fees": {
+    "schedule": "npt1-frozen-fees-v1"
+  },
+  "partialProfit": {
+    "enabled": true,
+    "exitQuantityPercent": 50,
+    "vixThreshold": 16,
+    "maxVixAgeSeconds": 60,
+    "freezeAtEntry": true,
+    "missingVixPolicy": "DisablePartialTargetForPosition",
+    "targets": [
+      {
+        "dte": [
+          6,
+          5
+        ],
+        "belowVixPercent": 20,
+        "atOrAboveVixPercent": 25
+      },
+      {
+        "dte": [
+          4,
+          3,
+          2
+        ],
+        "belowVixPercent": 25,
+        "atOrAboveVixPercent": 30
+      },
+      {
+        "dte": [
+          1
+        ],
+        "belowVixPercent": 30,
+        "atOrAboveVixPercent": 40
+      },
+      {
+        "dte": [
+          0
+        ],
+        "belowVixPercent": 40,
+        "atOrAboveVixPercent": 50
+      }
+    ]
+  },
+  "entryTiming": "Avg5Pullback",
+  "avg5Parent": "FUT_OPT_VOTE_7_OF_9"
+}

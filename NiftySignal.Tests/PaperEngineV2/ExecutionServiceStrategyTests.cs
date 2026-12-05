@@ -10,7 +10,10 @@ public class ExecutionServiceStrategyTests
 {
     static readonly string[] Enabled = ["TOTAL_ACTIVITY_5_10", "TOTAL_ACTIVITY_5_10_AVG5", "TOTAL_VOTE_5_OF_6", "TOTAL_VOTE_5_OF_6_AVG5"];
 
-    static readonly string[] AllEnabled = ["PRICE_FLOW_DELTA_5_10", "PRICE_FLOW_DELTA_5_10_AVG5", .. Enabled];
+    // the four strategies added by the 2026-12-05 improvement plan (Item 5)
+    static readonly string[] Added = ["FUT_OPT_VOTE_7_OF_9", "FUT_OPT_VOTE_7_OF_9_AVG5", "FUT_DEPTH_L5_5_10", "FUT_DEPTH_L5_5_10_AVG5"];
+
+    static readonly string[] AllEnabled = new[] { "PRICE_FLOW_DELTA_5_10", "PRICE_FLOW_DELTA_5_10_AVG5" }.Concat(Enabled).Concat(Added).Order(StringComparer.Ordinal).ToArray();
 
     static string Root()
     {
@@ -32,7 +35,7 @@ public class ExecutionServiceStrategyTests
     static StrategyConfig[] All() => Directory.GetFiles(Path.Combine(Root(), "execution-service"), "*.json").Select(f => Load(Path.GetFileNameWithoutExtension(f))).ToArray();
 
     [Fact]
-    public void ExactlySixStrategiesAreEnabled_AndTheFourOfSixVoteIsPreservedButDisabled()
+    public void ExactlyTenStrategiesAreEnabled_AndTheFourOfSixVoteIsPreservedButDisabled()
     {
         var all = All();
         Assert.Equal(AllEnabled, all.Where(c => c.Enabled).Select(c => c.Identity.StrategyId).Order(StringComparer.Ordinal));
@@ -45,13 +48,15 @@ public class ExecutionServiceStrategyTests
     [Fact]
     public void ImmediateAndAvg5Variants_DifferOnlyInIdentityAndEntryTiming()
     {
-        foreach (var id in new[] { "TOTAL_ACTIVITY_5_10", "TOTAL_VOTE_5_OF_6" })
+        foreach (var id in new[] { "TOTAL_ACTIVITY_5_10", "TOTAL_VOTE_5_OF_6", "FUT_OPT_VOTE_7_OF_9", "FUT_DEPTH_L5_5_10" })
         {
             var a = JsonNode.Parse(Json(id))!.AsObject();
             var b = JsonNode.Parse(Json(id + "_AVG5"))!.AsObject();
             Assert.Equal(EntryTiming.Immediate, Load(id).Timing);
             Assert.Equal(EntryTiming.Avg5Pullback, Load(id + "_AVG5").Timing);
-            foreach (var o in new[] { a, b }) { o.Remove("strategyId"); o.Remove("version"); o.Remove("entryTiming"); }
+            Assert.Null(Load(id).Avg5Parent);
+            Assert.Equal(id, Load(id + "_AVG5").Avg5Parent);                 // Item 2: the AVG5 variant is bound to the active trade of its original
+            foreach (var o in new[] { a, b }) { o.Remove("strategyId"); o.Remove("version"); o.Remove("entryTiming"); o.Remove("avg5Parent"); }
             Assert.Equal(a.ToJsonString(), b.ToJsonString());
         }
     }
@@ -59,11 +64,15 @@ public class ExecutionServiceStrategyTests
     [Fact]
     public void EveryEnabledStrategy_KeepsTheSignalDefinition_AndCarriesTheApprovedRules()
     {
-        foreach (var id in Enabled)
+        foreach (var id in AllEnabled.Where(i => !i.StartsWith("PRICE_FLOW", StringComparison.Ordinal)))
         {
             var c = Load(id);
-            var source = JsonNode.Parse(Json(id.Replace("_AVG5", "", StringComparison.Ordinal), "next-0920"))!;
-            Assert.Equal(source["entry"]!.ToJsonString(), JsonNode.Parse(Json(id))!["entry"]!.ToJsonString());
+            // TOTAL_VOTE_5_OF_6 (Item 3) and the strategies added by Item 5 have new entry definitions: they have no next-0920 source to equal
+            if (!id.StartsWith("TOTAL_VOTE_5_OF_6", StringComparison.Ordinal) && !Added.Contains(id))
+            {
+                var source = JsonNode.Parse(Json(id.Replace("_AVG5", "", StringComparison.Ordinal), "next-0920"))!;
+                Assert.Equal(source["entry"]!.ToJsonString(), JsonNode.Parse(Json(id))!["entry"]!.ToJsonString());
+            }
             Assert.Equal(20, c.Filters.MinCompletedBars);
             Assert.Equal(OnOppositeEntrySignal.ExitThenEnterOpposite, c.OnOppositeEntrySignal);
             Assert.Equal((2, 50_000d, 1_500d, 5, 1), (c.Lots, c.VirtualCapital, c.Risk.MaxDailyLoss, c.Risk.MaxDailyTrades, c.MaxConcurrent));

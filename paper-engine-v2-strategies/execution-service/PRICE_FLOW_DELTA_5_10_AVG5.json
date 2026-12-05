@@ -1,7 +1,7 @@
 {
   "schema": "pev2-strategy/1",
   "strategyId": "PRICE_FLOW_DELTA_5_10_AVG5",
-  "version": 1,
+  "version": 2,
   "enabled": true,
   "sourceModel": "fixed13650-summary-v1",
   "entry": {
@@ -221,5 +221,6 @@
     ]
   },
   "entryTiming": "Avg5Pullback",
-  "avg5Rule": "LtpBelowCapturedAverage"
+  "avg5Rule": "LtpBelowCapturedAverage",
+  "avg5Parent": "PRICE_FLOW_DELTA_5_10"
 }

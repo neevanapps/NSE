@@ -1,7 +1,7 @@
 {
   "schema": "pev2-strategy/1",
   "strategyId": "TOTAL_ACTIVITY_5_10_AVG5",
-  "version": 1,
+  "version": 2,
   "enabled": true,
   "sourceModel": "fixed13650-summary-v1",
   "entry": {
@@ -160,5 +160,6 @@
       }
     ]
   },
-  "entryTiming": "Avg5Pullback"
+  "entryTiming": "Avg5Pullback",
+  "avg5Parent": "TOTAL_ACTIVITY_5_10"
 }

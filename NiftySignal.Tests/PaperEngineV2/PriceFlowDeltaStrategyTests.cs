@@ -52,7 +52,7 @@ public class PriceFlowDeltaStrategyTests
     {
         var r = StrategyConfigParser.Parse(Json(id));
         Assert.True(r.IsValid, string.Join("; ", r.Errors));
-        return CompiledStrategy.Compile(r.Config!);
+        return ObserverFreshnessCoordinatorTests.Standalone(CompiledStrategy.Compile(r.Config!));
     }
 
     /// <summary>All nine metrics at <paramref name="direction"/> (signals) and full coverage; <paramref name="edit"/> changes one: a value, or null = absent.</summary>
@@ -136,7 +136,8 @@ public class PriceFlowDeltaStrategyTests
         Assert.Equal((EntryTiming.Immediate, Avg5Rule.LiveMidBelowCurrentAverage), (now.Timing, now.Avg5Rule));
         Assert.Equal((EntryTiming.Avg5Pullback, Avg5Rule.LtpBelowCapturedAverage), (avg.Timing, avg.Avg5Rule));
         JsonObject Without(string id, params string[] keys) { var o = JsonNode.Parse(Json(id))!.AsObject(); foreach (var k in keys) o.Remove(k); return o; }
-        Assert.Equal(Without(Now, "strategyId", "entryTiming").ToJsonString(), Without(Avg, "strategyId", "entryTiming", "avg5Rule").ToJsonString());
+        Assert.Equal(Now, StrategyConfigParser.Parse(Json(Avg)).Config!.Avg5Parent);                                                           // Item 2: bound to the active trade of the original
+        Assert.Equal(Without(Now, "strategyId", "version", "entryTiming").ToJsonString(), Without(Avg, "strategyId", "version", "entryTiming", "avg5Rule", "avg5Parent").ToJsonString());
 
         // everything but identity, entry rules and the two deployed risk limits is the contract of the strategies already running
         var mine = Without(Now, "strategyId", "version", "entry");

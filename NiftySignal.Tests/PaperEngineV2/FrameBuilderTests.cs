@@ -19,8 +19,12 @@ public class FrameBuilderTests
     {
         var s = Summary(130);
         var f = Build(new MarketStateFrameBuilder(), 1, 130, s);
-        Assert.Equal(MetricRegistry.Count * SummaryWindows.Count, f.PresentMetricCount);       // 286 metrics x 5 windows, nothing unmapped
-        Assert.All(MetricRegistry.Specs, spec => Assert.All(Enum.GetValues<SummaryWindowId>(), w => Assert.True(f.TryRead(spec.Handle, w, out _), $"{spec.Id} {w}")));
+        // the 8 Top-5 depth metrics come from their own inputs (see DepthInputs_*): without them the summary alone maps every other metric in every window
+        static bool IsDepth(MetricSpec m) => m.Id.StartsWith("fut.depth_imb_l5", StringComparison.Ordinal) || m.Id.StartsWith("fut.ofi5", StringComparison.Ordinal) || m.Id.StartsWith("opt.total.ofi5.dir", StringComparison.Ordinal);
+        Assert.Equal(8, MetricRegistry.Specs.Count(IsDepth));
+        Assert.Equal((MetricRegistry.Count - 8) * SummaryWindows.Count, f.PresentMetricCount);       // 286 metrics x 5 windows, nothing unmapped
+        Assert.All(MetricRegistry.Specs.Where(m => !IsDepth(m)), spec => Assert.All(Enum.GetValues<SummaryWindowId>(), w => Assert.True(f.TryRead(spec.Handle, w, out _), $"{spec.Id} {w}")));
+        Assert.All(MetricRegistry.Specs.Where(IsDepth), spec => Assert.False(f.TryRead(spec.Handle, SummaryWindowId.W5, out _), $"{spec.Id} must stay Unknown without depth input"));
 
         // spot checks against the summary the frame was built from
         var total10 = s.Grids.Single(g => g.Kind == GridKind.Total).Rows[1];
@@ -39,6 +43,46 @@ public class FrameBuilderTests
         Assert.Equal(s.Vix![1].End.Value!.Value, Read(f, "vix.level:raw", SummaryWindowId.W10), 12);
         Assert.Equal(s.Vix[4].Change!.Value, Read(f, "vix.change:raw", SummaryWindowId.Day), 12);
         Assert.Equal(1d, Read(f, "vix.fresh", SummaryWindowId.W5), 12);
+    }
+
+    static MarketStateFrame BuildWithDepth(double bid, double ask, bool withRows, out IReadOnlyList<FuturesDepthWindow> futuresDepth)
+    {
+        const int bar = 130;
+        var s = Summary(bar);
+        var rows = withRows ? Enumerable.Range(1, bar).ToDictionary(i => i, i => new DepthBar(i, bid, ask, 3, null, null, 0, 10, 100)) : new Dictionary<int, DepthBar>();
+        futuresDepth = DepthSummaryCalculator.Futures(rows, bar);
+        return new MarketStateFrameBuilder().Build(Bar(1, bar), s.Basket, s.Futures, s.Grids, s.Vix, s.Quotes, null, futuresDepth, null);
+    }
+
+    [Fact]
+    public void DepthInputs_PublishRawAndTheOnceInvertedFuturesDepth_ForTheFourWindowsOnly()
+    {
+        var f = BuildWithDepth(300, 100, true, out var depth);                      // raw imbalance (300 - 100) / 400 = +0.5, so the Dashboard's inverted display is -0.5
+        foreach (var w in new[] { SummaryWindowId.W5, SummaryWindowId.W10, SummaryWindowId.W50, SummaryWindowId.W100 })
+        {
+            Assert.Equal(0.5, Read(f, "fut.depth_imb_l5:raw", w), 12);
+            Assert.Equal(-0.5, Read(f, "fut.depth_imb_l5_inv:raw", w), 12);               // negated exactly once, from the raw metric
+            Assert.Equal(50d, Read(f, "fut.depth_imb_l5:pct", w), 12);
+            Assert.Equal(-50d, Read(f, "fut.depth_imb_l5_inv:pct", w), 12);
+            Assert.Equal(w == SummaryWindowId.W5 ? 50d : w == SummaryWindowId.W10 ? 100d : w == SummaryWindowId.W50 ? 500d : 1000d, Read(f, "fut.ofi5:raw", w), 12);      // the raw OFI5 is the summed net flow (10 per bar)
+            Assert.Equal(10d, Read(f, "fut.ofi5:pct", w), 12);                            // net / gross x 100, pooled
+        }
+
+        Assert.False(f.TryRead(MetricRegistry.Get("fut.depth_imb_l5:raw").Handle, SummaryWindowId.Day, out _));          // a session-to-date depth value is not published
+        Assert.Equal(depth[0].Imbalance.Raw!.Value, Read(f, "fut.depth_imb_l5:raw", SummaryWindowId.W5), 12);
+    }
+
+    [Fact]
+    public void DepthInputs_ZeroNeverBecomesNegativeZero_AndMissingRowsLeaveTheMetricsUnknown()
+    {
+        var zero = BuildWithDepth(200, 200, true, out _);
+        var inv = Read(zero, "fut.depth_imb_l5_inv:raw", SummaryWindowId.W5);
+        Assert.Equal(0d, inv);
+        Assert.False(double.IsNegative(inv), "inverted zero must not be negative zero");
+        Assert.Equal(0d, Read(zero, "fut.depth_imb_l5:raw", SummaryWindowId.W5));
+
+        var none = BuildWithDepth(300, 100, false, out _);
+        foreach (var id in new[] { "fut.depth_imb_l5:raw", "fut.depth_imb_l5_inv:raw", "fut.ofi5:raw" }) Assert.False(none.TryRead(MetricRegistry.Get(id).Handle, SummaryWindowId.W5, out _), id);
     }
 
     [Fact]

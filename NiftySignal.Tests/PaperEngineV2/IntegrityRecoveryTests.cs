@@ -17,7 +17,7 @@ public class IntegrityRecoveryTests
 
     public static TheoryData<string, int> Lookbacks => new()
     {
-        { "TOTAL_VOTE_5_OF_6", 5 }, { "TOTAL_VOTE_5_OF_6_AVG5", 5 }, { "TOTAL_ACTIVITY_5_10", 10 }, { "TOTAL_ACTIVITY_5_10_AVG5", 10 }, { Now, 10 }, { Avg, 10 },
+        { "TOTAL_VOTE_5_OF_6", 10 }, { "TOTAL_VOTE_5_OF_6_AVG5", 10 }, { "TOTAL_ACTIVITY_5_10", 10 }, { "TOTAL_ACTIVITY_5_10_AVG5", 10 }, { Now, 10 }, { Avg, 10 },
     };
 
     static MarketStateFrame Frame(int seq, double direction)
@@ -110,13 +110,16 @@ public class IntegrityRecoveryTests
     }
 
     [Fact]
-    public void AVoteStrategy_IsFreeAfterFiveCleanBars_WhileTheOthersStillWait()
+    public void AVoteStrategy_ReadsTenBarWindowsSinceTheRedesign_SoItWaitsTheSameTenCleanBars()
     {
+        // before the Item 3 redesign the vote read only 5-bar windows and was free after five clean bars; it now reads 5- and 10-bar windows, so its lookback is ten
         var s = new Session(IntegrityState.Clean, "TOTAL_VOTE_5_OF_6", Now);
         s.Bar(26, 0, Gap);
         for (var seq = 27; seq <= 31; seq++) s.Bar(seq, 0, IntegrityState.Clean);
-        Assert.Equal((0, 0), s.Runtime("TOTAL_VOTE_5_OF_6").Recovery);
+        Assert.Equal((26, 5), s.Runtime("TOTAL_VOTE_5_OF_6").Recovery);
         Assert.Equal((26, 5), s.Runtime(Now).Recovery);
+        for (var seq = 32; seq <= 36; seq++) s.Bar(seq, 0, IntegrityState.Clean);
+        Assert.Equal((0, 0), s.Runtime("TOTAL_VOTE_5_OF_6").Recovery);
     }
 
     [Theory, InlineData("bar"), InlineData("timer"), InlineData("earlier")]
