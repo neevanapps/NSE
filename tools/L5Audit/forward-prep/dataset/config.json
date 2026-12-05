@@ -1,0 +1,18 @@
+{
+  "l5Raw": "D:/NiftySignal/research/L5-audit/2026-12-01/raw",
+  "rawGaps": "D:/NiftySignal/research/L5-audit/2026-12-01/derived/raw_gaps.csv",
+  "days": [
+    {
+      "date": "2026-11-30",
+      "strikeDir": "D:/NiftySignal/research/ActivityDir/2026-11-30/raw",
+      "paperDir": "D:/NiftySignal/research/ActivityDir/2026-11-30/raw",
+      "executionLog": "D:/NiftySignal/app/Execution/logs/niftysignal-execution-20261130.log"
+    },
+    {
+      "date": "2026-12-01",
+      "strikeDir": null,
+      "paperDir": null,
+      "executionLog": "D:/NiftySignal/app/Execution/logs/niftysignal-execution-20261201.log"
+    }
+  ]
+}

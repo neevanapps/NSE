@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Offline research dataset v2 (fixed 13,650 clock). Stage 1 freezes the recorded ticks from the LOCAL database (read-only transaction); Stage 2 replays them through the
+       production AdaptiveObserverEngine exactly as AdaptiveStateRecoveryService does and writes CSV/JSON files. No database writes, no trading logic, no broker. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- The audit warning belongs to the SignalR client package of NiftySignal.Host (already reported there); this offline console tool must not add a duplicate. -->
+    <NoWarn>$(NoWarn);NU1903</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NiftySignal.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../NiftySignal.Host/NiftySignal.Host.csproj" />
+    <ProjectReference Include="../../NiftySignal.Dashboard/NiftySignal.Dashboard.csproj" />
+    <ProjectReference Include="../../NiftySignal.Persistence/NiftySignal.Persistence.csproj" />
+    <ProjectReference Include="../../NiftySignal.AdaptiveObserver/NiftySignal.AdaptiveObserver.csproj" />
+    <ProjectReference Include="../../NiftySignal.AdaptiveObserverData/NiftySignal.AdaptiveObserverData.csproj" />
+    <ProjectReference Include="../../NiftySignal.Pricing/NiftySignal.Pricing.csproj" />
+  </ItemGroup>
+
+</Project>

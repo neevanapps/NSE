@@ -47,4 +47,5 @@
   <Project Path="tools/Npt1M1Parity/Npt1M1Parity.csproj" />
   <Project Path="tools/TradingRunDiff/TradingRunDiff.csproj" />
   <Project Path="tools/TradingCrashHarness/TradingCrashHarness.csproj" />
+  <Project Path="tools/ResearchDatasetExport/ResearchDatasetExport.csproj" />
 </Solution>

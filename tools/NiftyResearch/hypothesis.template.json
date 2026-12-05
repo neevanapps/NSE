@@ -1,0 +1,15 @@
+{
+  "hypothesis_id": "H-C01-01",
+  "title": "short name",
+  "economic_mechanism": "who trades, why price should respond, why the effect should persist or decay",
+  "required_metrics": ["fut_enriched_delta_ratio"],
+  "feature_formula": "rmean(fut_enriched_delta_ratio,{w})",
+  "variants": [{"name": "w5", "w": 5}],
+  "expected_sign": 1,
+  "horizons": [{"bars": 3}, {"seconds": 300}],
+  "primary_statistic": "ic_r0",
+  "baseline_and_controls": "shift placebo, cross-session placebo, time-of-day matched control (built in)",
+  "success_criteria": {"min_sessions_same_sign": 12, "ci_level": 0.95, "fdr_q": 0.05},
+  "rejection_criteria": "CI includes zero, fails a placebo, or reverses when event-dominated bars are excluded",
+  "permitted_partition": "development"
+}

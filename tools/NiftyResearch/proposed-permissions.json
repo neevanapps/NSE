@@ -1,0 +1,14 @@
+{
+  "_comment": "PROPOSED for the discovery agent's project settings (not applied). Read-deny for sealed and intermediate data. Raw shell access remains a residual risk.",
+  "permissions": {
+    "deny": [
+      "Read(D:/Projects/Research-data/nifty_research_v1/sealed/**)",
+      "Read(D:/Projects/Research-data/nifty_dataset_v2/days/2026-10-05/**)",
+      "Read(D:/Projects/Research-data/nifty_dataset_v2/days/2026-10-07/**)",
+      "Read(D:/Projects/Research-data/nifty_dataset_v2/days/2026-10-08/**)",
+      "Read(D:/Projects/Research-data/nifty_dataset_v2/days/2026-10-09/**)",
+      "Read(D:/Projects/Research-data/nifty_dataset_v2/raw/**)",
+      "Read(D:/Projects/Research-data/nifty_research_v1/provenance/**)"
+    ]
+  }
+}
