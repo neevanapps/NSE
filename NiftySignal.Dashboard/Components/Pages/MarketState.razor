@@ -1,0 +1,374 @@
+@page "/market-state"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@implements IDisposable
+@using System.Globalization
+@using NiftySignal.MarketState
+@using NiftySignal.Dashboard.Services.MarketState
+@inject MarketStateStore Store
+
+<PageTitle>Market State (shadow only)</PageTitle>
+
+<div class="dashboard-shell ms-page">
+    <div class="ms-top">
+        <a href="/" class="login-link">&larr; Dashboard</a>
+        <h1 class="ms-title">Market State <span class="badge badge-warn ms-shadow">Shadow Only</span></h1>
+        <span class="text-faint ms-sub">Observation only. No threshold, no recommendation, no trading rule reads this.</span>
+    </div>
+
+    @if (_v.Mode == MarketStateMode.Fixture)
+    {
+        <div class="ms-banner ms-banner-fixture">FIXTURE &mdash; synthetic data replayed through the real engine. This is not market data and not a live session.</div>
+    }
+
+    @if (_v.Mode == MarketStateMode.Disabled || _v.Mode == MarketStateMode.NoSession || _v.Health is null)
+    {
+        <div class="panel"><div class="ms-state ms-state-neutral">@(_v.Message ?? "No data yet.")</div></div>
+    }
+    else
+    {
+        var h = _v.Health!;
+        <div class="panel ms-health">
+            <span class="ms-state @StateClass(h.State)" data-testid="ms-state">@StateText(h.State)</span>
+            <span class="ms-meta">session <b class="mono">@_v.SessionDate</b></span>
+            <span class="ms-meta">bar <b class="mono">@(h.LastBar?.ToString() ?? "–")</b> @(h.LastBarEndUtc is { } e ? "closed " + Ist(e) : "")</span>
+            <span class="ms-meta">DTE bucket <b class="mono">@(h.DteBucket ?? "unavailable")</b></span>
+            <span class="ms-meta" title="@h.ArtifactBodySha256">artifact <b class="mono">@h.ArtifactId</b> <span class="text-faint mono">@Short(h.ArtifactBodySha256)</span></span>
+            <span class="ms-meta">methodology <b class="mono">@h.MethodologyId</b></span>
+            <span class="ms-meta @(PersistenceBad ? "ms-bad" : "")" data-testid="ms-persistence">persistence <b class="mono">@(_v.Persistence?.State.ToString() ?? "–")</b> <span class="text-faint mono">durable @(_v.Persistence?.Written ?? 0), refused @(_v.Persistence?.Rejected ?? 0), queued @(_v.Persistence?.QueueDepth ?? 0)</span></span>
+            @if (!string.IsNullOrEmpty(h.Detail)) { <div class="ms-detail">@h.Detail</div> }
+            @if (!string.IsNullOrEmpty(_v.Message) && _v.Mode != MarketStateMode.Fixture) { <div class="ms-detail">@_v.Message</div> }
+            @if (PersistenceBad) { <div class="ms-detail ms-bad">PERSISTENCE FAILURE &mdash; no new live score is computed or shown until the journal acknowledges records again. @_v.Persistence!.LastError</div> }
+            @if (h.State == EngineState.CalibrationFailure) { <div class="ms-detail ms-bad">CALIBRATION FAILURE &mdash; the calibration artifact was refused; nothing is scored. @h.Detail</div> }
+        </div>
+
+        <div class="panel ms-rev">
+            <span class="ms-rev-l">Revision view</span>
+            <button type="button" class="ms-chip @(!_original ? "ms-chip-on" : "")" @onclick="() => _original = false" data-testid="ms-view-latest">Latest revision</button>
+            <button type="button" class="ms-chip @(_original ? "ms-chip-on" : "")" @onclick="() => _original = true" data-testid="ms-view-original">Original (revision 0)</button>
+            <span class="text-faint">@(_v.Originals.Count) of @(_v.Records.Count) records have a later revision; the original line is never rewritten.</span>
+            @if (_original) { <div class="ms-detail ms-bad" data-testid="ms-view-banner">Showing ORIGINAL revision 0 values (as first computed and persisted) wherever a correction exists. Origin of each is in the detail panel. Switch to &ldquo;Latest revision&rdquo; for the current values.</div> }
+            else { <div class="ms-detail">Showing the LATEST revision of every record. Corrected bars are marked on the axis; use &ldquo;Original&rdquo; to see what was first observed.</div> }
+        </div>
+
+        <div class="panel">
+            <div class="panel-title">Composite Market State C <span class="text-faint ms-axis-note">fixed &minus;100 &hellip; +100 axis &middot; gap = unavailable window (never plotted as neutral) &middot; windows of 5 / 10 / 20 completed bars</span></div>
+            <div class="ms-legend">
+                @foreach (var n in Methodology.Windows)
+                {
+                    <button type="button" class="ms-chip @(_window == n ? "ms-chip-on" : "")" @onclick="() => _window = n"><span class="ms-swatch" style="background:@Color(n)"></span>@n bars</button>
+                }
+                <span class="text-faint ms-latest">
+                    @foreach (var n in Methodology.Windows)
+                    {
+                        var r = Latest(n);
+                        <span class="ms-latest-item"><b>@n</b> @(r?.Composite is { } c ? Fmt(c, "+0.0;-0.0;0.0") : "unavailable")</span>
+                    }
+                </span>
+            </div>
+            @((MarkupString)CompositeChart())
+            <div class="panel-title ms-sub-title">NIFTY futures close <span class="text-faint ms-axis-note">aligned to the same bar sequence</span></div>
+            @((MarkupString)PriceChart())
+        </div>
+
+        <div class="panel">
+            <div class="panel-title">Futures score F and Options score O <span class="text-faint ms-axis-note">@_window bars &middot; same bar axis and selection as above &middot; fixed &minus;100 &hellip; +100 &middot; gap = unavailable</span></div>
+            <div class="ms-legend"><span class="ms-chip ms-chip-static"><span class="ms-swatch" style="background:#22c55e"></span>Futures F</span><span class="ms-chip ms-chip-static"><span class="ms-swatch" style="background:#f472b6"></span>Options O</span><span class="text-faint">bars where F and O have opposite signs are shaded</span></div>
+            @((MarkupString)FoChart())
+        </div>
+
+        <div class="ms-two">
+            <div class="panel">
+                <div class="panel-title">Pressure &middot; MagnitudeAgreement &middot; SignConsensus <span class="text-faint ms-axis-note">@_window bars &middot; 0&hellip;100 &middot; not probabilities, not confidence</span></div>
+                @((MarkupString)AgreementChart())
+            </div>
+            <div class="panel">
+                <div class="panel-title">Why windows are unavailable <span class="text-faint ms-axis-note">latest bar</span></div>
+                @foreach (var n in Methodology.Windows)
+                {
+                    var r = Latest(n);
+                    <div class="ms-reason-row"><b>@n bars</b>
+                        @if (r is null) { <span class="text-faint">no record</span> }
+                        else if (r.Available) { <span class="ms-ok">available</span> }
+                        else if (r.Status == RecordStatus.Warmup) { <span class="text-faint">warm-up: needs @n completed bars (have @r.BarSeq)</span> }
+                        else { <span class="ms-bad">unavailable:</span> <span class="mono">@string.Join(", ", r.Reasons)</span> <span class="text-faint">(integrity-clean run @r.CleanRun / @n)</span> }
+                    </div>
+                }
+            </div>
+        </div>
+
+        <div class="panel">
+            <div class="panel-title">Window detail
+                <span class="text-faint ms-axis-note">choose a bar and window</span>
+            </div>
+            <div class="ms-controls">
+                @foreach (var n in Methodology.Windows)
+                {
+                    <button type="button" class="ms-chip @(_window == n ? "ms-chip-on" : "")" @onclick="() => _window = n">@n bars</button>
+                }
+                <label class="ms-slider">bar
+                    <input type="range" min="@MinBar" max="@MaxBar" value="@(SelectedBar)" @oninput="OnBar" />
+                    <b class="mono">@SelectedBar</b>
+                    @if (_bar is not null) { <button type="button" class="ms-chip" @onclick="() => _bar = null">follow latest</button> }
+                </label>
+            </div>
+            @{ var d = Records(_window).FirstOrDefault(r => r.BarSeq == SelectedBar); var latest = _v.Records.FirstOrDefault(r => r.BarSeq == SelectedBar && r.WindowBars == _window); var orig = _v.Originals.FirstOrDefault(r => r.BarSeq == SelectedBar && r.WindowBars == _window); }
+            @if (d is null) { <div class="text-faint">No record for bar @SelectedBar, window @_window.</div> }
+            else
+            {
+                <div class="ms-viewing" data-testid="ms-viewing">Viewing: <b>@(ReferenceEquals(d, orig) ? "ORIGINAL revision 0" : $"LATEST revision {d.Revision}")</b> &middot; origin <b class="mono">@d.Origin</b>@(d.RootOrigin is { } ro && ro != d.Origin ? $" (root origin {ro})" : "")</div>
+                @if (orig is not null && latest is not null)
+                {
+                    <table class="data-table ms-table ms-cmp" data-testid="ms-compare"><thead><tr><th></th><th>Revision</th><th>Origin</th><th>Status</th><th>F</th><th>O</th><th>Composite</th><th>Computed</th><th>Persisted</th></tr></thead><tbody>
+                    @foreach (var (label, r) in new[] { ("original", orig), ("latest", latest) })
+                    {
+                        <tr><td><b>@label</b></td><td class="mono">r@(r.Revision)</td><td class="mono">@r.Origin</td><td>@r.Status</td><td class="mono">@Fmt(r.Futures, "+0.0;-0.0;0.0")</td><td class="mono">@Fmt(r.Options, "+0.0;-0.0;0.0")</td><td class="mono">@Fmt(r.Composite, "+0.0;-0.0;0.0")</td><td class="mono">@(r.ComputedAtUtc?.ToString("HH:mm:ss'Z'", CultureInfo.InvariantCulture) ?? "missing")</td><td class="mono">@(r.PersistedAtUtc?.ToString("HH:mm:ss'Z'", CultureInfo.InvariantCulture) ?? "missing")</td></tr>
+                    }
+                    </tbody></table>
+                }
+                @DetailTable(d)
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private MarketStateView _v = MarketStateView.Disabled;
+    private int _window = 5;
+    private int? _bar;
+    private DateTime _lastRender = DateTime.MinValue;
+    private System.Threading.Timer? _debounce;
+
+    protected override void OnInitialized() { _v = Store.View; Store.Updated += OnUpdated; }
+    private void OnUpdated()
+    {
+        // coalesce bursts: at most about 4 renders a second; the service is never blocked by the UI
+        if ((DateTime.UtcNow - _lastRender).TotalMilliseconds < 250) return;
+        _lastRender = DateTime.UtcNow;
+        _ = InvokeAsync(() => { _v = Store.View; StateHasChanged(); });
+    }
+    public void Dispose() { Store.Updated -= OnUpdated; _debounce?.Dispose(); }
+
+    private void OnBar(ChangeEventArgs e) { if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var b)) _bar = b; }
+
+    private bool PersistenceBad => _v.Persistence is { State: PersistenceState.Failed or PersistenceState.Degraded };
+    private static string Short(string? s) => string.IsNullOrEmpty(s) ? "" : s.Length > 12 ? s[..12] : s;
+    private bool _original;
+    private MarketStateView? _rowsFor; private bool _rowsOrig; private IReadOnlyList<ShadowRecord> _rows = [];
+    /// <summary>The records being drawn: the latest revision of every key, or - when selected - the ORIGINAL revision 0 wherever a later revision exists. The page says which.</summary>
+    private IReadOnlyList<ShadowRecord> Rows
+    {
+        get
+        {
+            if (!ReferenceEquals(_rowsFor, _v) || _rowsOrig != _original)
+            {
+                var o = _v.Originals.ToDictionary(r => (r.BarSeq, r.WindowBars));
+                _rows = _original ? _v.Records.Select(r => o.TryGetValue((r.BarSeq, r.WindowBars), out var r0) ? r0 : r).ToList() : _v.Records;
+                _rowsFor = _v; _rowsOrig = _original;
+            }
+            return _rows;
+        }
+    }
+    private IEnumerable<ShadowRecord> Records(int n) => Rows.Where(r => r.WindowBars == n);
+    private ShadowRecord? Latest(int n) => Records(n).OrderByDescending(r => r.BarSeq).FirstOrDefault();
+    private int MinBar => Rows.Count == 0 ? 1 : Rows.Min(r => r.BarSeq);
+    private int MaxBar => Rows.Count == 0 ? 1 : Rows.Max(r => r.BarSeq);
+    private int SelectedBar => Math.Clamp(_bar ?? MaxBar, MinBar, MaxBar);
+
+    private static string Fmt(double? v, string f = "0.####") => v is { } x ? x.ToString(f, CultureInfo.InvariantCulture) : "unavailable";
+    private static string Ist(DateTimeOffset t) => t.ToOffset(TimeSpan.FromMinutes(330)).ToString("HH:mm:ss", CultureInfo.InvariantCulture) + " IST";
+    private static string Color(int n) => n switch { 5 => "#38bdf8", 10 => "#f59e0b", _ => "#c084fc" };
+
+    private static string StateText(EngineState s) => s switch
+    {
+        EngineState.Warmup => "WARM-UP",
+        EngineState.Available => "AVAILABLE",
+        EngineState.Unavailable => "UNAVAILABLE",
+        EngineState.Stale => "STALE",
+        EngineState.Interrupted => "INTERRUPTED",
+        EngineState.Recovery => "RECOVERY",
+        EngineState.PersistenceFailure => "PERSISTENCE FAILURE",
+        _ => "CALIBRATION FAILURE",
+    };
+    private static string StateClass(EngineState s) => s switch { EngineState.Available => "ms-state-ok", EngineState.Warmup => "ms-state-neutral", EngineState.Recovery => "ms-state-warn", _ => "ms-state-bad" };
+
+    private RenderFragment DetailTable(ShadowRecord r) => __b =>
+    {
+        var i = 0;
+        __b.OpenElement(i++, "div");
+        __b.AddAttribute(i++, "class", "ms-detail-wrap");
+        __b.AddMarkupContent(i++, DetailHtml(r));
+        __b.CloseElement();
+    };
+
+    private string DetailHtml(ShadowRecord r)
+    {
+        var sb = new System.Text.StringBuilder();
+        Func<string, string> h = System.Net.WebUtility.HtmlEncode!;
+        sb.Append($"<div class=\"ms-detail-head\">Bar <b class=\"mono\">{r.BarSeq}</b> &middot; {r.WindowBars}-bar window &middot; closed {(r.BarEndAvailableAtUtc is { } e ? Ist(e) : "–")} &middot; futures close <span class=\"mono\">{Fmt(r.FuturesClose, "0.00")}</span> &middot; revision <span class=\"mono\">{r.Revision}</span> &middot; origin <span class=\"mono\">{h(r.Origin)}</span> &middot; DTE <span class=\"mono\">{h(r.DteBucket ?? "unavailable")}</span> (expiry {h(r.Expiry ?? "unknown")})</div>");
+        if (!r.Available) sb.Append($"<div class=\"ms-unavail\">{(r.Status == RecordStatus.Warmup ? "WARM-UP" : "UNAVAILABLE")} &mdash; the composite is not published for this window. {h(string.Join(", ", r.Reasons))}</div>");
+        sb.Append("<div class=\"ms-score-row\">");
+        void Score(string label, double? v, string tip) => sb.Append($"<div class=\"ms-score\" title=\"{h(tip)}\"><span class=\"ms-score-l\">{label}</span><span class=\"ms-score-v {(v is null ? "ms-na" : "")}\">{(v is { } x ? x.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture) : "unavailable")}</span></div>");
+        Score("Futures score F", r.Futures, "needs all four Futures metrics");
+        Score("Options score O", r.Options, "needs all five Options metrics");
+        Score("Composite C = (F+O)/2", r.Composite, "needs all nine metrics; no renormalisation");
+        sb.Append("</div>");
+        sb.Append("<div class=\"ms-meas\">");
+        void Meas(string label, double? v, string tip) => sb.Append($"<div class=\"ms-meas-item\" title=\"{h(tip)}\"><div class=\"ms-meas-l\">{label}</div><div class=\"ms-bar\"><div class=\"ms-bar-fill {(v is null ? "ms-bar-na" : "")}\" style=\"width:{(v is { } x ? Math.Clamp(x, 0, 100).ToString("0.#", CultureInfo.InvariantCulture) : "0")}%\"></div></div><div class=\"mono\">{(v is { } y ? y.ToString("0.0", CultureInfo.InvariantCulture) : "unavailable")}</div></div>");
+        Meas("Pressure &Sigma;w|S|", r.Pressure, "weighted mean absolute metric score, 0-100");
+        Meas("MagnitudeAgreement 100|C|/Pressure", r.MagnitudeAgreement, "not a probability; unavailable when pressure is 0");
+        Meas("SignConsensus 100|&Sigma;w&middot;sign(S)|", r.SignConsensus, "not a probability or confidence");
+        sb.Append("</div>");
+        sb.Append("<table class=\"data-table ms-table\"><thead><tr><th>Metric</th><th>Raw</th><th>Num</th><th>Den</th><th>Score input</th><th>Reference (Q90)</th><th>Score S</th><th>Weight</th><th>Contribution w&middot;S</th><th>Status</th></tr></thead><tbody>");
+        void Group(string title, string[] metrics, Func<string, string> name)
+        {
+            sb.Append($"<tr class=\"ms-group\"><td colspan=\"10\">{title}</td></tr>");
+            foreach (var m in metrics)
+            {
+                var c = r.Metrics[m];
+                var weight = Methodology.CompositeTwelfths[m];
+                sb.Append($"<tr class=\"{(c.Unavailable is not null ? "ms-row-bad" : "")}\"><td>{name(m)}</td><td class=\"mono\">{Fmt(c.Raw, "0.######")}</td><td class=\"mono\">{Fmt(c.Num, "0.####")}</td><td class=\"mono\">{Fmt(c.Den, "0.####")}</td><td class=\"mono\">{Fmt(c.Input, "0.####")}</td><td class=\"mono\">{Fmt(c.Reference, "0.####")}</td><td class=\"mono ms-s\">{Fmt(c.Score, "+0.00;-0.00;0.00")}</td><td class=\"mono\">{weight}/12</td><td class=\"mono\">{Fmt(c.Contribution, "+0.000;-0.000;0.000")}</td><td>{(c.Unavailable is null ? "ok" : h(c.Unavailable))}</td></tr>");
+            }
+        }
+        Group($"Futures <span class=\"text-faint\">(F = {Fmt(r.Futures, "+0.00;-0.00;0.00")})</span>", Methodology.FuturesMetrics, m => m switch
+        {
+            "f_price" => "Futures Price Dir", "f_enriched" => "Futures Enriched Dir", "f_ofi5" => "Futures OFI5", _ => "Futures MicroDev5 <span class=\"text-faint\">(raw sign)</span>",
+        });
+        Group($"Options &mdash; Total ATM basket <span class=\"text-faint\">(O = {Fmt(r.Options, "+0.00;-0.00;0.00")})</span>", Methodology.OptionsMetrics, m => m switch
+        {
+            "o_greek" => "Options Greek Delta Dir", "o_enriched" => "Options Enriched Dir <span class=\"text-faint\">(aggressor-based)</span>", "o_activity" => "Options Activity Dir <span class=\"badge badge-warn\">provisional</span> <span class=\"text-faint\">(no aggressor direction)</span>",
+            "o_ofi5" => "Options OFI5 Dir", _ => "Options MicroDev5 Dir <span class=\"text-faint\">(raw sign)</span>",
+        });
+        sb.Append("</tbody></table>");
+        sb.Append($"<div class=\"text-faint ms-foot\">record <span class=\"mono\">{h(r.RecordId)}</span> &middot; content <span class=\"mono\">{h(r.ContentHash)}</span> &middot; build <span class=\"mono\">{h(r.BuildId)}</span> &middot; clean run {r.CleanRun}</div>");
+        string T(DateTimeOffset? t) => t is { } x ? x.ToString("HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture) : "missing";
+        var rootNote = r.RecoveryReason is { } rr ? " (" + h(rr) + ")" : "";
+        var artHash = r.ArtifactBodySha256 ?? "";
+        sb.Append($"<div class=\"text-faint ms-foot\">source <span class=\"mono\">{h(r.SourcePublicationId ?? "unknown")}</span> published {T(r.SourcePublishedAtUtc)} ({h(r.SourceAvailabilityKind)}) &middot; first seen {T(r.SourceFirstSeenUtc)} &middot; computed {T(r.ComputedAtUtc)} &middot; persisted {T(r.PersistedAtUtc)} &middot; origin <span class=\"mono\">{h(r.Origin)}</span>{rootNote} &middot; data source <span class=\"mono\">{h(r.DataSource)}</span> &middot; artifact <span class=\"mono\">{h(r.ArtifactId)}</span> {h(artHash[..Math.Min(12, artHash.Length)])}</div>");
+        return sb.ToString();
+    }
+
+    // ---------------------------------------------------------------- inline SVG charts (no external script; gaps, fixed axes, real bar sequence)
+
+    private const int W = 1000, PadL = 46, PadR = 12;
+
+    private double X(int bar, int lo, int hi) => PadL + (hi == lo ? 0 : (bar - lo) / (double)(hi - lo) * (W - PadL - PadR));
+
+    private string Xticks(int lo, int hi, int height, int bottom)
+    {
+        var sb = new System.Text.StringBuilder();
+        var recs = Rows.GroupBy(r => r.BarSeq).ToDictionary(g => g.Key, g => g.First());
+        var step = Math.Max(1, (hi - lo) / 8);
+        for (var b = lo; b <= hi; b += step)
+        {
+            var t = recs.TryGetValue(b, out var r) && r.BarEndAvailableAtUtc is { } e ? e.ToOffset(TimeSpan.FromMinutes(330)).ToString("HH:mm", CultureInfo.InvariantCulture) : "";
+            sb.Append($"<text x=\"{F(X(b, lo, hi))}\" y=\"{bottom + 14}\" class=\"ms-tick\" text-anchor=\"middle\">{b}</text><text x=\"{F(X(b, lo, hi))}\" y=\"{bottom + 26}\" class=\"ms-tick ms-tick2\" text-anchor=\"middle\">{t}</text>");
+        }
+        return sb.ToString();
+    }
+
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+
+    /// <summary>Consecutive available bars form one polyline; any unavailable or missing bar breaks the line (a gap, never a zero).</summary>
+    private string Lines(IEnumerable<ShadowRecord> recs, Func<ShadowRecord, double?> value, Func<double, double> y, int lo, int hi, string color, double width, string cls = "")
+    {
+        var sb = new System.Text.StringBuilder();
+        var seg = new List<string>(); int? prev = null;
+        void Flush() { if (seg.Count > 1) sb.Append($"<polyline class=\"{cls}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"{width.ToString("0.#", CultureInfo.InvariantCulture)}\" stroke-linejoin=\"round\" points=\"{string.Join(' ', seg)}\"/>"); else if (seg.Count == 1) sb.Append($"<circle cx=\"{seg[0].Split(',')[0]}\" cy=\"{seg[0].Split(',')[1]}\" r=\"2\" fill=\"{color}\"/>"); seg.Clear(); }
+        foreach (var r in recs.OrderBy(r => r.BarSeq))
+        {
+            var v = value(r);
+            if (v is null || (prev is { } p && r.BarSeq != p + 1)) Flush();
+            if (v is { } x) { seg.Add($"{F(X(r.BarSeq, lo, hi))},{F(y(x))}"); prev = r.BarSeq; } else prev = null;
+        }
+        Flush();
+        return sb.ToString();
+    }
+
+    private string Frame(int h, string inner, string label) => $"<svg viewBox=\"0 0 {W} {h}\" class=\"ms-svg\" role=\"img\" aria-label=\"{label}\" preserveAspectRatio=\"xMidYMid meet\">{inner}</svg>";
+
+    private string CompositeChart()
+    {
+        if (Rows.Count == 0) return "<div class=\"text-faint\">no records yet</div>";
+        const int H = 300, top = 12, bottom = 270;
+        var lo = MinBar; var hi = Math.Max(MaxBar, lo + 1);
+        double Y(double v) => top + (100 - Math.Clamp(v, -100, 100)) / 200 * (bottom - top);
+        var sb = new System.Text.StringBuilder();
+        foreach (var g in new[] { -100, -50, 0, 50, 100 })
+            sb.Append($"<line x1=\"{PadL}\" x2=\"{W - PadR}\" y1=\"{F(Y(g))}\" y2=\"{F(Y(g))}\" class=\"{(g == 0 ? "ms-zero" : "ms-grid")}\"/><text x=\"{PadL - 6}\" y=\"{F(Y(g) + 4)}\" class=\"ms-tick\" text-anchor=\"end\">{(g > 0 ? "+" : "")}{g}</text>");
+        // shaded unavailable stretches of the selected window
+        foreach (var run in UnavailableRuns(_window)) sb.Append($"<rect x=\"{F(X(run.From, lo, hi) - 1)}\" y=\"{top}\" width=\"{F(Math.Max(2, X(run.To, lo, hi) - X(run.From, lo, hi)) + 2)}\" height=\"{bottom - top}\" class=\"ms-gap\"><title>unavailable bars {run.From}-{run.To}: {System.Net.WebUtility.HtmlEncode(run.Why)}</title></rect>");
+        foreach (var n in Methodology.Windows.Where(n => n != _window).Append(_window))
+            sb.Append(Lines(Records(n), r => r.Composite, Y, lo, hi, Color(n), n == _window ? 2.4 : 1.4, n == _window ? "" : "ms-dim"));
+        var sel = SelectedBar; sb.Append($"<line x1=\"{F(X(sel, lo, hi))}\" x2=\"{F(X(sel, lo, hi))}\" y1=\"{top}\" y2=\"{bottom}\" class=\"ms-sel\"/>");
+        sb.Append(Xticks(lo, hi, H, bottom));
+        return Frame(H, sb.ToString(), "Composite market state, windows of 5, 10 and 20 bars");
+    }
+
+    private IEnumerable<(int From, int To, string Why)> UnavailableRuns(int n)
+    {
+        int? start = null; int prev = 0; string why = "";
+        foreach (var r in Records(n).OrderBy(r => r.BarSeq))
+        {
+            var bad = !r.Available && r.Status != RecordStatus.Warmup;
+            if (bad && start is null) { start = r.BarSeq; why = string.Join(", ", r.Reasons); }
+            else if (bad && start is not null && r.BarSeq != prev + 1) { yield return (start.Value, prev, why); start = r.BarSeq; why = string.Join(", ", r.Reasons); }
+            else if (!bad && start is not null) { yield return (start.Value, prev, why); start = null; }
+            prev = r.BarSeq;
+        }
+        if (start is not null) yield return (start.Value, prev, why);
+    }
+
+    private string PriceChart()
+    {
+        var bars = Rows.Where(r => r.FuturesClose is not null).GroupBy(r => r.BarSeq).Select(g => g.First()).OrderBy(r => r.BarSeq).ToList();
+        if (bars.Count == 0) return "<div class=\"text-faint\">no records yet</div>";
+        const int H = 150, top = 10, bottom = 118;
+        var lo = MinBar; var hi = Math.Max(MaxBar, lo + 1);
+        var min = bars.Min(b => b.FuturesClose!.Value); var max = bars.Max(b => b.FuturesClose!.Value); if (max - min < 1) { max += 1; min -= 1; }
+        double Y(double v) => top + (max - v) / (max - min) * (bottom - top);
+        var sb = new System.Text.StringBuilder();
+        foreach (var g in new[] { min, (min + max) / 2, max }) sb.Append($"<line x1=\"{PadL}\" x2=\"{W - PadR}\" y1=\"{F(Y(g))}\" y2=\"{F(Y(g))}\" class=\"ms-grid\"/><text x=\"{PadL - 6}\" y=\"{F(Y(g) + 4)}\" class=\"ms-tick\" text-anchor=\"end\">{g.ToString("0", CultureInfo.InvariantCulture)}</text>");
+        sb.Append(Lines(bars, r => r.FuturesClose, Y, lo, hi, "#e6eaf0", 1.6));
+        sb.Append($"<line x1=\"{F(X(SelectedBar, lo, hi))}\" x2=\"{F(X(SelectedBar, lo, hi))}\" y1=\"{top}\" y2=\"{bottom}\" class=\"ms-sel\"/>");
+        sb.Append(Xticks(lo, hi, H, bottom));
+        return Frame(H, sb.ToString(), "NIFTY futures close by completed bar");
+    }
+
+    private string FoChart()
+    {
+        if (Rows.Count == 0) return "<div class=\"text-faint\">no records yet</div>";
+        const int H = 220, top = 10, bottom = 190;
+        var lo = MinBar; var hi = Math.Max(MaxBar, lo + 1);
+        double Y(double v) => top + (100 - Math.Clamp(v, -100, 100)) / 200 * (bottom - top);
+        var sb = new System.Text.StringBuilder();
+        foreach (var g in new[] { -100, -50, 0, 50, 100 })
+            sb.Append($"<line x1=\"{PadL}\" x2=\"{W - PadR}\" y1=\"{F(Y(g))}\" y2=\"{F(Y(g))}\" class=\"{(g == 0 ? "ms-zero" : "ms-grid")}\"/><text x=\"{PadL - 6}\" y=\"{F(Y(g) + 4)}\" class=\"ms-tick\" text-anchor=\"end\">{(g > 0 ? "+" : "")}{g}</text>");
+        var recs = Records(_window).OrderBy(r => r.BarSeq).ToList();
+        foreach (var r in recs.Where(r => r.Futures is { } f && r.Options is { } o && Math.Sign(f) * Math.Sign(o) < 0))
+            sb.Append($"<rect x=\"{F(X(r.BarSeq, lo, hi) - 3)}\" y=\"{top}\" width=\"6\" height=\"{bottom - top}\" class=\"ms-diverge\"><title>bar {r.BarSeq}: F {F(r.Futures!.Value)} and O {F(r.Options!.Value)} have opposite signs</title></rect>");
+        sb.Append(Lines(recs, r => r.Futures, Y, lo, hi, "#22c55e", 2));
+        sb.Append(Lines(recs, r => r.Options, Y, lo, hi, "#f472b6", 2));
+        foreach (var r in recs.Where(r => r.Revision > 0)) sb.Append($"<circle cx=\"{F(X(r.BarSeq, lo, hi))}\" cy=\"{bottom + 3}\" r=\"2.5\" class=\"ms-corr\"><title>bar {r.BarSeq} corrected (revision {r.Revision})</title></circle>");
+        var sel = SelectedBar; sb.Append($"<line x1=\"{F(X(sel, lo, hi))}\" x2=\"{F(X(sel, lo, hi))}\" y1=\"{top}\" y2=\"{bottom}\" class=\"ms-sel\"/>");
+        sb.Append(Xticks(lo, hi, H, bottom));
+        return Frame(H, sb.ToString(), "Futures score and Options score by completed bar");
+    }
+
+    private string AgreementChart()
+    {
+        if (Rows.Count == 0) return "<div class=\"text-faint\">no records yet</div>";
+        const int H = 190, top = 10, bottom = 160;
+        var lo = MinBar; var hi = Math.Max(MaxBar, lo + 1);
+        double Y(double v) => top + (100 - Math.Clamp(v, 0, 100)) / 100 * (bottom - top);
+        var sb = new System.Text.StringBuilder();
+        foreach (var g in new[] { 0, 25, 50, 75, 100 }) sb.Append($"<line x1=\"{PadL}\" x2=\"{W - PadR}\" y1=\"{F(Y(g))}\" y2=\"{F(Y(g))}\" class=\"ms-grid\"/><text x=\"{PadL - 6}\" y=\"{F(Y(g) + 4)}\" class=\"ms-tick\" text-anchor=\"end\">{g}</text>");
+        var recs = Records(_window).ToList();
+        sb.Append(Lines(recs, r => r.Pressure, Y, lo, hi, "#f59e0b", 1.8));
+        sb.Append(Lines(recs, r => r.MagnitudeAgreement, Y, lo, hi, "#38bdf8", 1.8));
+        sb.Append(Lines(recs, r => r.SignConsensus, Y, lo, hi, "#22c55e", 1.8));
+        sb.Append(Xticks(lo, hi, H, bottom));
+        sb.Append($"<text x=\"{PadL + 4}\" y=\"{top + 10}\" class=\"ms-key\" fill=\"#f59e0b\">Pressure</text><text x=\"{PadL + 70}\" y=\"{top + 10}\" class=\"ms-key\" fill=\"#38bdf8\">MagnitudeAgreement</text><text x=\"{PadL + 200}\" y=\"{top + 10}\" class=\"ms-key\" fill=\"#22c55e\">SignConsensus</text>");
+        return Frame(H, sb.ToString(), "Pressure, magnitude agreement and sign consensus");
+    }
+}

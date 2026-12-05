@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Composite Market State (shadow only): nine-metric scoring, calibration artifact validation, causal window integrity, shadow journal.
+       No database, no execution dependency. Metric inputs come from the authoritative NiftySignal.MarketSummary calculators. -->
+
+  <ItemGroup>
+    <None Include="Calibration\*.json" CopyToOutputDirectory="PreserveNewest" Link="Calibration\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NiftySignal.MarketSummary\NiftySignal.MarketSummary.csproj" />
+  </ItemGroup>
+
+</Project>

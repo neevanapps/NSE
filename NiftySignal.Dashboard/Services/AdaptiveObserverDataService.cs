@@ -576,4 +576,91 @@ public sealed class AdaptiveObserverDataService(
             throw;
         }
     }
+
+    // ---- Composite Market State (shadow only): bounded, read-only inputs for NiftySignal.MarketState. Additive; no existing read path changed. ----
+
+    /// <summary>Publication rows of a session after a bar (the idempotent adaptive_bar_publications written by the Observer). A wake-up notification is never trusted instead of these.</summary>
+    public async Task<IReadOnlyList<AdaptiveBarPublicationRow>> LoadBarPublicationsAsync(long sessionId, int afterBarSeq, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return await db.BarPublications.AsNoTracking().Where(x => x.SessionId == sessionId && x.BarSeq > afterBarSeq).OrderBy(x => x.BarSeq).ToListAsync(ct);
+    }
+
+    /// <summary>
+    /// The production-calculator inputs for completed bars <paramref name="fromBar"/>..<paramref name="endBar"/> of one session (bounded: indexed range queries over those bars and the basket strikes only, never the whole
+    /// session unless the caller asks for a backfill). The option basket strikes are the ATM +- 2 listed strikes around every band centre of the range. Same mapper, sidecar attestation and withheld rules as the Market Summary.
+    /// </summary>
+    public async Task<MarketStateWindowData> LoadMarketStateWindowAsync(long sessionId, FixedStrikeCatalog catalog, int fromBar, int endBar, CancellationToken ct = default)
+    {
+        fromBar = Math.Max(1, fromBar);
+        var listed = MarketSummaryMapper.Listed(catalog);
+        var ladder = catalog.Strikes.Select(x => x.Strike).OrderBy(x => x).ToList();
+        List<AdaptiveFutureBarRow> bars;
+        Dictionary<int, AdaptiveFuturesSupplementalRow> sup;
+        Dictionary<int, double?> centres;
+        List<AdaptiveOptionStrikeBarRow> stored = [];
+        var unverified = UnverifiedStrikeBars.None;
+        HashSet<string> tokens = new(StringComparer.Ordinal);
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        {
+            bars = await db.FutureBars.AsNoTracking().Where(x => x.SessionId == sessionId && x.BarSeq >= fromBar && x.BarSeq <= endBar).OrderBy(x => x.BarSeq).ToListAsync(ct);
+            var seqs = bars.Select(x => x.BarSeq).ToArray();
+            var invalidFutures = await LoadInvalidBarsAsync(db, sessionId, AdaptiveProjectionComponents.FuturesSupplemental, FuturesMicrostructureBar.MetricsVersion, seqs, ct);
+            sup = (await LoadFuturesSupplementalAsync(db, sessionId, seqs, ct)).Where(x => !invalidFutures.Contains(x.Key)).ToDictionary(x => x.Key, x => x.Value);
+            // the band centre chosen at the START of each bar (decision time; the Market Summary's close-ATM is a different, later instant)
+            var bands = await db.OptionBandBars.AsNoTracking().Where(x => x.SessionId == sessionId && x.BarSeq >= fromBar && x.BarSeq <= endBar && x.Side == NiftySignal.Domain.Enums.OptionType.Call)
+                .Select(x => new { x.BarSeq, x.CenterStrike, x.BandAvailable }).ToListAsync(ct);
+            centres = bands.GroupBy(x => x.BarSeq).ToDictionary(g => g.Key, g => g.First().BandAvailable && g.First().CenterStrike > 0 ? (double?)g.First().CenterStrike : null);
+            var strikes = new HashSet<double>();
+            foreach (var c in centres.Values.Where(v => v is not null).Select(v => v!.Value).Distinct())
+            {
+                var i = ladder.IndexOf(c);
+                if (i < 0) continue;
+                for (var k = Math.Max(0, i - 2); k <= Math.Min(ladder.Count - 1, i + 2); k++) strikes.Add(ladder[k]);
+            }
+            foreach (var st in catalog.Strikes.Where(x => strikes.Contains(x.Strike)))
+            {
+                if (st.CeToken is { } ct1) tokens.Add(ct1);
+                if (st.PeToken is { } pt1) tokens.Add(pt1);
+            }
+            unverified = await UnverifiedStrikeBars.LoadAsync(db, sessionId, endBar, ct);
+            if (strikes.Count > 0)
+            {
+                var strikeArray = strikes.ToArray();
+                var expiry = catalog.Expiry;
+                try { stored = await db.OptionStrikeBars.AsNoTracking().Where(x => x.SessionId == sessionId && x.Expiry == expiry && strikeArray.Contains(x.Strike) && x.BarSeq >= fromBar && x.BarSeq <= endBar).ToListAsync(ct); }
+                catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable) { /* not migrated: every contract is a gap */ }
+            }
+        }
+
+        IReadOnlyDictionary<int, AdaptiveFuturesDepth5Row> futuresDepth;
+        IReadOnlyList<AdaptiveOptionsDepth5Row> optionDepth = [];
+        var futuresWithheld = new Dictionary<int, string>();
+        var optionWithheld = new List<(string Token, int BarSeq, string Reason)>();
+        await using (var depthDb = await dbFactory.CreateDbContextAsync(ct))
+        {
+            futuresDepth = await LoadFuturesDepth5Async(depthDb, sessionId, bars.Select(x => x.BarSeq).ToArray(), ct, futuresWithheld);
+            if (tokens.Count > 0) optionDepth = await LoadOptionDepth5Async(depthDb, sessionId, fromBar, endBar, tokens, ct, optionWithheld);
+        }
+
+        stored = unverified.Exclude(stored).ToList();
+        var durations = bars.ToDictionary(b => b.BarSeq, b => b.DurationSeconds);
+        var futures = bars.ToDictionary(b => b.BarSeq, b => MarketSummaryMapper.FuturesBarOf(b, sup.GetValueOrDefault(b.BarSeq)));
+        var contractBars = MarketSummaryMapper.ContractBars(stored, tokens, catalog.Expiry, endBar);
+        var history = new NiftySignal.MarketSummary.ContractHistory(contractBars, durations);
+        var depthHistory = new NiftySignal.MarketSummary.DepthHistory(optionDepth.Select(r => (r.Token, Depth5Ratios.ToDepthBar(r))), optionWithheld);
+        var futuresDepthBars = futuresDepth.Values.Select(Depth5Ratios.ToDepthBar).Where(x => x is not null).ToDictionary(x => x!.BarSeq, x => x!);
+        // a change in what is stored for a bar (a late sidecar, an attestation, a withheld marker) changes the fingerprint and makes the engine re-evaluate the dependent windows
+        var fingerprints = bars.ToDictionary(b => b.BarSeq, b => string.Join('|', b.BarSeq, b.Close, sup.ContainsKey(b.BarSeq), futuresDepth.ContainsKey(b.BarSeq), futuresWithheld.ContainsKey(b.BarSeq),
+            stored.Count(r => r.BarSeq == b.BarSeq), optionDepth.Count(r => r.BarSeq == b.BarSeq), optionWithheld.Count(r => r.BarSeq == b.BarSeq), unverified.Bars.Contains(b.BarSeq)));
+        var source = new NiftySignal.MarketState.WindowSource(futures, futuresDepthBars, history, depthHistory, listed, durations);
+        return new MarketStateWindowData(bars, centres, source, fingerprints);
+    }
 }
+
+/// <summary>Bounded inputs of the Market State service for a range of completed bars.</summary>
+public sealed record MarketStateWindowData(
+    IReadOnlyList<AdaptiveFutureBarRow> Bars,
+    IReadOnlyDictionary<int, double?> BandCentre,
+    NiftySignal.MarketState.WindowSource Source,
+    IReadOnlyDictionary<int, string> Fingerprints);

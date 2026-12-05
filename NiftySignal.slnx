@@ -16,6 +16,7 @@
   <Project Path="NiftySignal.Notifications/NiftySignal.Notifications.csproj" />
   <Project Path="NiftySignal.Observer/NiftySignal.Observer.csproj" />
   <Project Path="NiftySignal.ObserverRuntime/NiftySignal.ObserverRuntime.csproj" />
+  <Project Path="NiftySignal.MarketState/NiftySignal.MarketState.csproj" />
   <Project Path="NiftySignal.MarketSummary/NiftySignal.MarketSummary.csproj" />
   <Project Path="NiftySignal.PaperEngineV2.Core/NiftySignal.PaperEngineV2.Core.csproj" />
   <Project Path="NiftySignal.PaperEngineV2.Execution/NiftySignal.PaperEngineV2.Execution.csproj" />

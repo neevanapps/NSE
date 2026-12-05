@@ -156,6 +156,11 @@ builder.Services.AddSingleton<AdaptiveResearchService>();
 builder.Services.Configure<AgentFeedOptions>(builder.Configuration.GetSection(AgentFeedOptions.SectionName));
 builder.Services.AddSingleton<AgentSnapshotService>();
 builder.Services.AddHostedService<AgentFeedWriter>();
+
+// Composite Market State (shadow only, disabled by default: MarketState:Enabled). Reads persisted completed-bar publications read-only; appends to its own JSONL journal; no trading rule reads it.
+builder.Services.Configure<NiftySignal.Dashboard.Services.MarketState.MarketStateOptions>(builder.Configuration.GetSection(NiftySignal.Dashboard.Services.MarketState.MarketStateOptions.Section));
+builder.Services.AddSingleton<NiftySignal.Dashboard.Services.MarketState.MarketStateStore>();
+builder.Services.AddHostedService<NiftySignal.Dashboard.Services.MarketState.MarketStateService>();
 builder.Services.Configure<AdaptiveScreenshotOptions>(builder.Configuration.GetSection(AdaptiveScreenshotOptions.SectionName));
 builder.Services.Configure<TelegramOptions>(builder.Configuration.GetSection(TelegramOptions.SectionName));
 builder.Services.AddSingleton<IAdaptiveScreenshotRenderer, AdaptiveScreenshotRenderer>();
