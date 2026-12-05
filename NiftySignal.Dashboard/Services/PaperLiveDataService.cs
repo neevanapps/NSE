@@ -65,6 +65,55 @@ public sealed partial class PaperLiveDataService(IDbContextFactory<TradingDbCont
 {
     public bool Configured => factory is not null;
 
+    // The legacy "trading" ledger (trading.runs ...) is created by the Trading.Data migrations, which the Paper Engine V2 deployment does not run. When the schema is absent every poll used to fail with
+    // SQLSTATE 42P01 (PaperLiveDataService / AdaptiveResearchService / ToastHost). The authoritative V2 ledger is the pev2 schema (PaperEngineV2DataService); this class is the legacy view only. A single
+    // cheap existence probe is cached: "absent" is re-probed every AbsentRecheck (so installing the schema later is picked up), "present" is re-validated every PresentRecheck. A query that still
+    // fails with 42P01 (schema dropped mid-run) flips the cache to absent and is reported once through the rate-limited failure logger; any other failure is NOT swallowed here.
+    internal static readonly TimeSpan AbsentRecheck = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan PresentRecheck = TimeSpan.FromMinutes(10);
+    readonly object _schemaGate = new();
+    bool? _schemaPresent;
+    DateTimeOffset _schemaCheckedAt;
+    bool _absentAnnounced;
+
+    /// <summary>Test seam / diagnostics: the last cached result of the legacy-ledger probe (null = not probed yet).</summary>
+    public bool? LegacyLedgerPresent { get { lock (_schemaGate) return _schemaPresent; } }
+
+    async Task<bool> LedgerSchemaPresentAsync(TradingDbContext db, CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        lock (_schemaGate)
+        {
+            if (_schemaPresent is { } cached && now - _schemaCheckedAt < (cached ? PresentRecheck : AbsentRecheck)) return cached;
+        }
+
+        bool present;
+        try
+        {
+            var conn = db.Database.GetDbConnection();
+            var wasClosed = conn.State != System.Data.ConnectionState.Open;
+            if (wasClosed) await conn.OpenAsync(ct);
+            try
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT to_regclass('trading.runs') IS NOT NULL";
+                present = (bool)(await cmd.ExecuteScalarAsync(ct) ?? false);
+            }
+            finally { if (wasClosed) await conn.CloseAsync(); }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            failures?.Report("PaperLiveDataService.SchemaProbe", ex, "legacy trading ledger probe failed; the panel is treated as unavailable until the next probe");
+            lock (_schemaGate) { _schemaPresent = false; _schemaCheckedAt = now; }
+            return false;
+        }
+
+        bool announce;
+        lock (_schemaGate) { announce = !present && !_absentAnnounced; _schemaPresent = present; _schemaCheckedAt = now; if (present) _absentAnnounced = false; else _absentAnnounced = true; }
+        if (announce) failures?.Report("PaperLiveDataService.LegacyLedgerAbsent", new InvalidOperationException("trading.runs does not exist"), "legacy 'trading' ledger schema is not installed on this database; legacy paper-live panels are hidden and not polled (authoritative ledger: pev2 schema). Re-probed every 5 minutes.");
+        return present;
+    }
+
     /// <summary>Logs (rate limited) a ledger read that failed in a component, so a component needs no further injected service to report it.</summary>
     public void LogReadFailure(string source, Exception ex, string context) => failures?.Report(source, ex, context);
 
@@ -78,6 +127,11 @@ public sealed partial class PaperLiveDataService(IDbContextFactory<TradingDbCont
 
         await using var db = await factory.CreateDbContextAsync(ct);
         db.ChangeTracker.QueryTrackingBehavior = QueryTrackingBehavior.NoTracking;
+        if (!await LedgerSchemaPresentAsync(db, ct))
+        {
+            return null;                                   // legacy trading ledger not installed: no query, no retry storm (re-probed on a slow cadence)
+        }
+
         var runs = db.Runs.AsQueryable();
         if (tradeDate is { } day)
         {
