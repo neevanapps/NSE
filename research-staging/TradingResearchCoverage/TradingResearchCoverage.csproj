@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Lists the NIFTY instrument-snapshot dates of the tick database (the development sessions) with weekly expiry and DTE. READ-ONLY: the connection is
+       opened with default_transaction_read_only=on and only SELECTs are issued; the connection string is read from NSE_RECORDED_SOURCE and never printed. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../NiftySignal.Persistence/NiftySignal.Persistence.csproj" />
+  </ItemGroup>
+
+</Project>

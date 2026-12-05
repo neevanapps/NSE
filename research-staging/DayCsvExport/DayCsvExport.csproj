@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Standalone one-day CSV export for manual research. Offline: reads the immutable local tick dataset (rows.jsonl.gz + instruments.json), runs the EXISTING adaptive observer
+       calculations through the trading adapter's translator, and writes CSV files. No database, no inference, no simulation, no broker. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../NiftySignal.Trading.Llm/NiftySignal.Trading.Llm.csproj" />
+    <ProjectReference Include="../../NiftySignal.Trading.Adapters/NiftySignal.Trading.Adapters.csproj" />
+    <ProjectReference Include="../../NiftySignal.AdaptiveObserver/NiftySignal.AdaptiveObserver.csproj" />
+    <ProjectReference Include="../../NiftySignal.AdaptiveObserverData/NiftySignal.AdaptiveObserverData.csproj" />
+    <ProjectReference Include="../../NiftySignal.Pricing/NiftySignal.Pricing.csproj" />
+  </ItemGroup>
+
+</Project>

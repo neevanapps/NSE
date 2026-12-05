@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Standalone-metric research checkpoint (docs/research/STANDALONE_METRICS_PREREGISTRATION.md). Pure library: metric extraction from the translator's
+       bar metrics, the signal state machine, the research base strategy, the opposite-crossing exit driver, the experiment matrix, per-session result
+       records and the cross-session aggregation. It adds no engine behaviour and no database access; recorded sessions are read by tools/TradingRunDiff
+       (mode "research"). All 18 sessions are Development data; nothing here supports a profitability claim by itself. -->
+  <ItemGroup>
+    <ProjectReference Include="..\NiftySignal.Trading.Core\NiftySignal.Trading.Core.csproj" />
+    <ProjectReference Include="..\NiftySignal.Trading.Adapters\NiftySignal.Trading.Adapters.csproj" />
+  </ItemGroup>
+
+</Project>

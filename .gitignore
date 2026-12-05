@@ -46,3 +46,19 @@ deploy/
 # Stale manual VM publish output (was committed by accident -- 132 binaries).
 # Deploys go through deploy.ps1 now, which stages under artifacts/ (already ignored).
 deploy-vm/
+
+# --- research tooling: generated datasets, raw data, local secrets and experimental output never go into git
+/research-data/
+**/raw/
+**/derived/
+nifty_dataset_v2/
+nifty_dataset_v2.zip
+*.ticks.jsonl.gz
+ticks.jsonl.gz
+depth_ticks_*.csv
+/experiments/
+graphify-out/
+tools/NiftyResearch/guard/guard_decisions.log
+**/appsettings.Local.json
+*.pgpass
+__pycache__/

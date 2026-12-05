@@ -73,12 +73,20 @@ an entry there.
 
 ## Strategy goal
 
-Target is roughly **5 to 10 trades/day** — this has been the intent since
-`CompositeSmoothingCadences` was first tuned (`LiveFeatureEngine.cs`'s own 2026-09-07 comment: "a
-deliberately low-frequency, 1-5-trades-a-day strategy"), refined 2026-09-11 to a 5-10/day band.
-Judge any change to entry thresholds, smoothing windows, or sustain requirements against this — a
-change that pushes qualification rate far outside 5-10/day is a red flag worth surfacing
-explicitly, not something to tune past silently.
+**Current mandate (2026-11-24):** discover a reproducible, executable NIFTY long-option edge on
+the `Fixed13650` futures volume-bar clock. NIFTY CE/PE **buying only**; **at most five new
+filled trades per IST day** as a hard account-level safeguard, never a quota (zero trades is fine,
+no hindsight top-five selection); a soft aspiration of 300 of 375 regular-session minutes in a
+genuine position, never a reason to force an entry or hold. Before any NSE research, backtest,
+metric evaluation or trading-rule change, read **both** `docs/NSE_EDGE_DISCOVERY_MANDATE.md` and
+`docs/BACKTEST_RULES.md` (all 15 rules stay in force, including Rule 8's ₹100–₹150 ask). The
+reusable workflow is the `nse-edge-discovery` skill. Research tooling must not change production
+code, strategy JSON, databases or the VM without separate owner approval.
+
+*Historical context only (retired as the current goal):* the earlier target of roughly 5–10
+trades/day (`LiveFeatureEngine.cs` 2026-09-07 comment "a deliberately low-frequency,
+1-5-trades-a-day strategy", refined 2026-09-11 to a 5-10/day band) still describes how the legacy
+composite-score engine was tuned; do not use it to judge new edge-discovery work.
 
 ## Backtesting is a long-term process
 

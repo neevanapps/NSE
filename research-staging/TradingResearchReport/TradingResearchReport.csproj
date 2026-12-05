@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Aggregates research-session-<day>.json files (written by tools/TradingRunDiff, mode "research") into one report. Reads local files only: no database,
+       no network. Development data; no profitability claim. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../NiftySignal.Trading.Research/NiftySignal.Trading.Research.csproj" />
+  </ItemGroup>
+
+</Project>

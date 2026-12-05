@@ -3,6 +3,8 @@
 Baseline: `origin/master` = `1ef645be330d1d864ba50b6eb2dc614c744f9674` (fetched 2026-10-09; local `master` was identical, tree clean).
 Branch: `trading-engine-phase1-contract` (worktree `D:\Projects\NSE-phase1`). Roadmap: [`TRADING_ENGINE_ROADMAP.md`](TRADING_ENGINE_ROADMAP.md).
 
+> **Governance note (2026-11-24):** research partition dates were re-aligned by ADR-004 in NiftyResearcher (`discovery_through` 2026-10-01, `sealed_from` 2026-10-05). The Development labels in Amendment 1 are unchanged; sessions from 2026-10-05 remain `Unknown`/sealed. See `docs/NSE_EDGE_DISCOVERY_MANDATE.md` section 16.
+
 **Amendment 1 (2026-10-09) incorporates Naveen's confirmed requirements** (session times, concurrent variants, waiting entries, sizing/TP1, research risk policy, execution adapters, research labelling, cost verification). §A is authoritative and supersedes any conflicting older text; revised decisions are in §14. Implementation status: Phase 2 checkpoints CP0, CP1, CP2 and CP3 are implemented (§A.11, §A.12, §A.13); everything else is still contract only. No database created, no migration, no deploy, no merge.
 
 This document is a contract and an audit. **Nothing here is implemented.** Every constant marked `PLACEHOLDER` or `PAPER-DEFAULT (unapproved)` is a starting guess, not a decision (project rule: no invented thresholds).

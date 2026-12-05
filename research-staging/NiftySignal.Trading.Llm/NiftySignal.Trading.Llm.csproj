@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Research data contracts only (frozen dataset files, V2 bar record, coverage, volume history) used by tools/DayCsvExport.
+       The LLM decision-source runner, prompts and run writers of the research stack are NOT imported: they require ExternalDecisionEvent in a modified
+       NiftySignal.Trading.Core that is not part of the production baseline (see docs/research/RESEARCH_TOOLING_BASELINE.md). -->
+  <ItemGroup>
+    <ProjectReference Include="..\NiftySignal.Trading.Core\NiftySignal.Trading.Core.csproj" />
+    <ProjectReference Include="..\NiftySignal.Trading.Adapters\NiftySignal.Trading.Adapters.csproj" />
+    <ProjectReference Include="..\NiftySignal.AdaptiveObserver\NiftySignal.AdaptiveObserver.csproj" />
+  </ItemGroup>
+
+</Project>
