@@ -105,3 +105,33 @@
     width: 100%;
     min-width: 0;
 }
+
+/* Item 4 (2026-12-05): one numeric column width and right alignment across the Futures Summary and the three options TOTAL grids. Fixed layout: every
+   numeric column gets the same share of the width regardless of its content (a long fraction/count suffix can no longer inflate one column, e.g. the futures
+   depth column); headers wrap; a cell that is still too long wraps at its spaces instead of widening the column. */
+.adaptive-table-compact {
+    table-layout: fixed;
+    min-width: 1700px;
+}
+
+.adaptive-table-compact th {
+    white-space: normal;
+    line-height: 1.15;
+    vertical-align: bottom;
+}
+
+.adaptive-table-compact td {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.adaptive-table-compact th:first-child,
+.adaptive-table-compact td:first-child {
+    width: 5.5rem;
+}
+
+.adaptive-table-compact th:nth-child(2),
+.adaptive-table-compact td:nth-child(2) {
+    width: 11rem;
+    max-width: none;
+}

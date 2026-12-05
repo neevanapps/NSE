@@ -7,7 +7,7 @@
    Pure presentation of MarketSummaryView; all arithmetic is in NiftySignal.MarketSummary (docs/MARKET_SUMMARY_METRICS.md). Unavailable values render as —, never as zero.
    MicroDev is displayed inverted (MicroDevDisplay), exactly once, here at render time. *@
 <section class="adaptive-grid-section market-summary" data-testid="market-summary">
-    <h3>MARKET SUMMARY <span class="text-faint">completed bars only · windows end at the same completed bar · Direction = CE − PE, OI = PE − CE · IV / Delta / Vega Dir = average CE % change − average PE % change, in percentage points (pp) · @MicroDevDisplay.Legend</span></h3>
+    <h3>MARKET SUMMARY <span class="text-faint">completed bars only · windows end at the same completed bar · Direction = CE − PE, OI = PE − CE · IV / Delta / Vega Dir = average CE % change − average PE % change, in percentage points (pp) · @MicroDevDisplay.Legend · @DepthImbDisplay.Legend</span></h3>
     @if (View is null || View.UnavailableReason is not null)
     {
         <div class="adaptive-pending" data-testid="market-summary-unavailable">Market summary unavailable: @(View?.UnavailableReason ?? "not loaded").</div>
@@ -46,7 +46,7 @@
                     <th>Window</th><th>Coverage</th><th>Price Δ</th><th>Volume</th>
                     <th title="raw Strict delta (Strict delta / volume, %)">Strict Δ</th><th title="raw Enriched delta (/ classified volume, %)">Enriched Δ</th>
                     <th title="usable-seconds weighted MicroDev (TOB x 100), displayed inverted: displayed = −raw">@MicroDevDisplay.Label</th><th title="net OFI (net / gross, %)">OFI</th><th>OI Δ</th><th>Activity /s</th>
-                    <th title="Top-5 Notional Depth Imbalance L5 (EVENT-BASED) = (ΣBid − ΣAsk) / (ΣBid + ΣAsk) of the window's accumulated notionals: every distinct coherent five-level snapshot counts once, no time weighting (shown as fraction (ratio %)). Unavailable when the Top-5 sidecar is off or no bar had an eligible depth event. Sign is a hypothesis.">Depth Imb L5</th>
+                    <th title="Top-5 Notional Depth Imbalance L5 (EVENT-BASED) = (ΣBid − ΣAsk) / (ΣBid + ΣAsk) of the window's accumulated notionals: every distinct coherent five-level snapshot counts once, no time weighting (shown as fraction (ratio %)). Unavailable when the Top-5 sidecar is off or no bar had an eligible depth event. Sign is a hypothesis. DISPLAYED INVERTED: displayed = −raw (value, % and colour); the stored raw value is unchanged.">@DepthImbDisplay.Label</th>
                     <th title="Top-5 OFI5 = ΣNet / ΣGross of the window (price-aligned transitions, D10 conditional bridging); raw (ratio %). Sign is a hypothesis.">OFI5</th><th title="Top-5 MicroDev5Proxy (EVENT-BASED) = ΣMicroDev5 / ΣEvents; ratio = mean TOB5 × 100; displayed inverted like the Level-1 MicroDev: displayed = −raw. Sign is a hypothesis.">MicroDev5 (Inv)</th>
                     <th title="India VIX level at the window end (latest valid observation at or before the boundary, within the freshness limit)">VIX</th><th title="VIX change over the window (end − start)">VIX Δ</th><th title="VIX change / start VIX × 100">VIX Δ%</th><th title="age of the end observation at the boundary">VIX age</th>
                 </tr>
@@ -164,11 +164,12 @@
         }
         else
         {
-            var cls = RatioFormat.SignedClass(w.Imbalance.Raw);
+            var shown = DepthImbDisplay.Invert(new RatioPart(w.Imbalance.Raw, w.Imbalance.Num, w.Imbalance.Den));
+            var cls = RatioFormat.SignedClass(shown.Raw);
             if (cls.Length > 0) builder.AddAttribute(2, "class", cls);
-            builder.AddAttribute(4, "data-sign", RatioFormat.SignName(w.Imbalance.Raw));
-            builder.AddAttribute(5, "title", $"bars with usable depth {w.Text}" + Excluded(w.Issues, DepthFamily.DepthL5));
-            builder.AddContent(6, RatioFormat.Cell(new RatioPart(w.Imbalance.Raw, w.Imbalance.Num, w.Imbalance.Den), 3) + (w.Status == CoverageStatus.Partial ? " · " + w.Text : ""));
+            builder.AddAttribute(4, "data-sign", RatioFormat.SignName(shown.Raw));
+            builder.AddAttribute(5, "title", $"bars with usable depth {w.Text}; displayed = −raw" + Excluded(w.Issues, DepthFamily.DepthL5));
+            builder.AddContent(6, RatioFormat.Cell(shown, 3) + (w.Status == CoverageStatus.Partial ? " · " + w.Text : ""));
         }
 
         builder.CloseElement();

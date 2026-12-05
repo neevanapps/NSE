@@ -404,12 +404,30 @@ public class Top5SummaryTests
     }
 
     [Fact]
+    public void DepthImbDisplay_NegatesOnce_KeepsZeroPositive_AndLeavesMissingMissing()
+    {
+        var pos = DepthImbDisplay.Invert(new RatioPart(0.25, 400, 1600));
+        Assert.Equal(-0.25, pos.Raw);
+        Assert.Equal(-400, pos.Num);
+        Assert.Equal(1600, pos.Den);
+        var neg = DepthImbDisplay.Invert(new RatioPart(-0.25, -400, 1600));
+        Assert.Equal(0.25, neg.Raw);
+        var zero = DepthImbDisplay.Invert(new RatioPart(0d, 0d, 1600));
+        Assert.False(double.IsNegative(zero.Raw!.Value));
+        Assert.False(double.IsNegative(zero.Num!.Value));
+        Assert.Null(DepthImbDisplay.Invert(new RatioPart(null, null, null)).Raw);
+        Assert.Equal("Depth Imb L5 (Inv)", DepthImbDisplay.Label);
+    }
+
+    [Fact]
     public async Task Render_ShowsDepthColumns_OnlyWhereApproved_AndUnavailableAsDash()
     {
         var f = await SeedAsync(120);
         var view = await Service(f).LoadMarketSummaryAsync(1, 120, Catalog(), 26_000);
         var html = await RenderAsync(view);
-        Assert.Contains("Depth Imb L5", html);                                                                  // futures summary
+        Assert.Contains("Depth Imb L5 (Inv)</th>", html);                                                       // futures summary, display-inverted header
+        Assert.StartsWith("-0.333 (-33.33)", FirstCell(html, "depth-imb-l5"));                                 // raw +1/3 shown as -1/3 (value and %), once
+        Assert.Contains("data-sign=\"neg\"", System.Text.RegularExpressions.Regex.Match(html, "<td[^>]*data-col=\"depth-imb-l5\"[^>]*>").Value, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Depth L5 Dir", html);                                                                  // total grids
         Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(html, "Depth L5 Dir</th>").Count);         // main, ITM-shifted, OTM-shifted
         Assert.Equal(15, System.Text.RegularExpressions.Regex.Matches(html, "data-col=\"depth-l5-dir\"").Count);
