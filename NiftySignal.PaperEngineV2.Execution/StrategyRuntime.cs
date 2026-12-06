@@ -275,6 +275,8 @@ public sealed class StrategyRuntime
 
         var times = _options.Times;
         if (istTime >= times.EntryCutoff) CancelEntries(input, output, RejectionReason.OutsideEntryWindow, "entry still pending at the entry cut-off");
+        // the morning gate holds for every order too, whatever created it (a pending order or an Avg5 intent restored from a journal written under another setting): it is consumed before any fill or maturation can run
+        if (BeforeEntryStart(istTime)) CancelEntries(input, output, RejectionReason.OutsideEntryWindow, "entry still pending before the earliest permitted entry time");
         if (_invalidate is { } invalid) CancelEntries(input, output, RejectionReason.EntriesBlocked, $"entry signal invalidated ({invalid})");
         else if (_entryBlock is { } block) SuspendEntries(input, output, $"entries blocked before the fill ({block})");
         else if (frame is not null && !_barAllowsEntries) SuspendEntries(input, output, $"entries blocked before the fill ({_barBlock})");

@@ -219,10 +219,21 @@ public sealed class ImprovementPlanTests
         DateTimeOffset _now;
         public int Seq { get; private set; }
 
-        public Rig(IEnumerable<CompiledStrategy> strategies, ActivityEntryFilter? activity = null)
+        public Rig(IEnumerable<CompiledStrategy> strategies, ActivityEntryFilter? activity = null, TimeOnly? entryNotBefore = null)
         {
-            Engine = new PaperEngine(strategies, ExecFixtures.Options() with { Activity = activity ?? ActivityEntryFilter.Off });
+            var options = entryNotBefore is null ? ExecFixtures.Options() : WithGate(ExecFixtures.Options(), entryNotBefore);
+            Engine = new PaperEngine(strategies, options with { Activity = activity ?? ActivityEntryFilter.Off });
             Assert.Empty(Engine.ActivationFailures);
+        }
+
+        static ExecutionOptions WithGate(ExecutionOptions o, TimeOnly? gate) =>
+            new(o.TerminalRetryUntil, o.CostSchedules, o.LotSizes, o.Times with { EntryNotBefore = gate }) { Activity = o.Activity };
+
+        /// <summary>Puts the morning gate in force on the live runtimes (their state is kept): the situation of a pending order or Avg5 intent restored from a journal written under another setting.</summary>
+        public void SetGate(TimeOnly gate)
+        {
+            var field = typeof(StrategyRuntime).GetField("_options", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+            foreach (var runtime in Engine.Runtimes) field.SetValue(runtime, WithGate((ExecutionOptions)field.GetValue(runtime)!, gate));
         }
 
         public List<T> Of<T>() where T : PaperEvent => Engine.Events.OfType<T>().ToList();
@@ -237,9 +248,9 @@ public sealed class ImprovementPlanTests
             _previous = frame;
         }
 
-        public void Flat(int through)
+        public void Flat(int through, IReadOnlyDictionary<(string, SummaryWindowId), double>? flat = null)
         {
-            for (var s = Seq + 1; s <= through; s++) Bar(s, Values((DepthInv, 0, 0)));
+            for (var s = Seq + 1; s <= through; s++) Bar(s, flat ?? Values((DepthInv, 0, 0)));
         }
 
         public ContractAverage[] Averages(double average, int? bar = null) => [.. ExecFixtures.Default.Select(q => new ContractAverage(q.Token, average, bar ?? Seq))];
@@ -528,5 +539,110 @@ public sealed class ImprovementPlanTests
         var b = Run();
         Assert.Equal(a.Select(e => (e.EventId, e.Kind)), b.Select(e => (e.EventId, e.Kind)));
         Assert.Contains(a, e => e is Avg5ParentPaired);
+    }
+
+    // ================= Execution:EntryNotBefore (the service starts at 09:25; no entry before 09:30 IST) =================
+
+    static TimeOnly IstOfBar(int seq) => TimeOnly.FromTimeSpan((End(seq) + TimeSpan.FromHours(5.5)).TimeOfDay);
+
+    /// <summary>The two newly introduced families: a bullish frame that makes the original signal a call, and the neutral frame.</summary>
+    static (Dictionary<(string, SummaryWindowId), double> Bull, Dictionary<(string, SummaryWindowId), double> Flat) Family(string parent) =>
+        parent == "FUT_DEPTH_L5_5_10"
+            ? (Depth(1, 1), Values((DepthInv, 0, 0)))
+            : (NineFamilies(9), NineFamilies(9).ToDictionary(kv => kv.Key, _ => 0d));
+
+    public static TheoryData<string> NewFamilies => new() { "FUT_DEPTH_L5_5_10", "FUT_OPT_VOTE_7_OF_9" };
+
+    [Theory]
+    [MemberData(nameof(NewFamilies))]
+    public void MorningGate_APendingOrderRestoredBeforeTheGate_NeverFills_AndEntriesResumeAfterIt(string parent)
+    {
+        var (bull, flat) = Family(parent);
+        var rig = new Rig([Load(parent)]);
+        rig.Flat(25, flat);
+        rig.Bar(26, bull);                                                   // 09:56 IST: the order is placed (no gate was in force when it was)
+        Assert.True(rig.Engine.Runtimes.Single().HasPendingEntry);
+        Assert.Empty(rig.Of<EntryFilled>());
+        rig.SetGate(IstOfBar(26).AddMinutes(1));                             // the gate is in force from the next minute: the restored order must be consumed, never filled
+        rig.Tick(2);
+        Assert.Empty(rig.Of<EntryFilled>());
+        Assert.False(rig.Engine.Runtimes.Single().HasPendingEntry);
+        Assert.Contains(rig.Of<EntryRejected>(), r => r.Reason == RejectionReason.OutsideEntryWindow);
+        rig.Tick(30);
+        Assert.Empty(rig.Of<EntryFilled>());
+        rig.Bar(27, flat);                                                   // 09:57 = the gate: a fresh signal is allowed again
+        rig.Bar(28, bull);
+        rig.Tick(2);
+        Assert.Single(rig.Of<EntryFilled>());
+    }
+
+    [Theory]
+    [MemberData(nameof(NewFamilies))]
+    public void MorningGate_NoIntentOrderOrFillBeforeIt_AndAnEntryAtExactlyTheGateIsAllowed(string parent)
+    {
+        var (bull, flat) = Family(parent);
+        var before = new Rig([Load(parent)], entryNotBefore: IstOfBar(27));  // bar 26 ends one minute before the gate
+        before.Flat(25, flat);
+        before.Bar(26, bull);
+        before.Tick(2);
+        Assert.Empty(before.Of<EntryOrderPlaced>());
+        Assert.Empty(before.Of<EntryFilled>());
+        Assert.False(before.Engine.Runtimes.Single().HasPendingEntry);
+
+        var exact = new Rig([Load(parent)], entryNotBefore: IstOfBar(26));   // bar 26 ends exactly at the gate
+        exact.Flat(25, flat);
+        exact.Bar(26, bull);
+        exact.Tick(2);
+        Assert.Single(exact.Of<EntryFilled>());
+    }
+
+    [Theory]
+    [MemberData(nameof(NewFamilies))]
+    public void MorningGate_ParentBoundAvg5_CannotBypassIt_BeforeOrAfterTheParentOpens(string parent)
+    {
+        var child = parent + "_AVG5";
+        var (bull, flat) = Family(parent);
+
+        // the original cannot open before the gate, so no AVG5 eligibility or order exists either
+        var closed = new Rig([Load(parent), Load(child)], entryNotBefore: IstOfBar(27));
+        closed.Flat(25, flat);
+        closed.Bar(26, bull);
+        closed.Tick(2);
+        Assert.Empty(closed.Of<EntryFilled>());
+        Assert.Empty(closed.Of<EntryOrderPlaced>(child));
+        Assert.False(closed.Engine.Runtimes.Single(r => r.StrategyId == child).HasPendingEntry);
+
+        // an Avg5 eligibility that already exists (restored) is consumed once the gate is in force: it never places an order or pairs, though the average now qualifies
+        var rig = new Rig([Load(parent), Load(child)]);
+        rig.Flat(25, flat);
+        rig.Bar(26, bull);
+        rig.Tick(2, average: 100);                                           // the original fills; the AVG5 condition is not met: it waits
+        Assert.Single(rig.Of<EntryFilled>(parent));
+        Assert.True(rig.Engine.Runtimes.Single(r => r.StrategyId == child).HasPendingEntry);
+        rig.SetGate(IstOfBar(26).AddMinutes(5));
+        rig.Tick(20, average: 500);                                          // would qualify and place an order
+        Assert.Empty(rig.Of<EntryOrderPlaced>(child));
+        Assert.Empty(rig.Of<Avg5ParentPaired>(child));
+        Assert.Empty(rig.Of<EntryFilled>(child));
+        Assert.False(rig.Engine.Runtimes.Single(r => r.StrategyId == child).HasPendingEntry);
+        Assert.Single(rig.Of<EntryIntentCancelled>(child));
+        Assert.Single(rig.Of<EntryFilled>(parent));                          // the open original is untouched
+    }
+
+    [Theory]
+    [MemberData(nameof(NewFamilies))]
+    public void MorningGate_NeverBlocksAnExit_AnOpenPositionIsStillClosedByAProtectiveFlatten(string parent)
+    {
+        var (bull, flat) = Family(parent);
+        var rig = new Rig([Load(parent)]);
+        rig.Flat(25, flat);
+        rig.Bar(26, bull);
+        rig.Tick(2);
+        Assert.Single(rig.Of<EntryFilled>());
+        rig.SetGate(IstOfBar(26).AddHours(1));                               // far in the future: every entry is blocked, exits are not
+        rig.Tick(10, safety: new SafetyState(Flatten: "protective test"));
+        Assert.Single(rig.Of<ExitRequested>(), e => e.Reason == ExitReason.Protective);
+        rig.Tick(12, safety: new SafetyState(Flatten: "protective test"));
+        Assert.Single(rig.Of<ExitFilled>());
     }
 }
