@@ -1,6 +1,6 @@
 # NSE release preparation report (Monday 7 December 2026 Shadow/Paper)
 
-> **Correction 2026-12-06:** production is the owner's Windows desktop (`D:NiftySignal`), not a VM. Every deployment instruction in this report is superseded by `NSE_Improvement_Plan_20261205_DEPLOYMENT_CHECKLIST.md` (desktop procedure). `Set-ExecutionLaunchSchedule.ps1` was removed; the existing `NiftySignal Paper Start` task remains the only launcher and no 09:25 scheduler is created (checklist section 7). The pin in `Start-PaperSession.ps1` and the manifest sit outside the hashed package, so there is no circular hash.
+> **Correction 2026-12-06:** production is the owner's Windows desktop (`D:\NiftySignal`), not a VM. Every deployment instruction in this report is superseded by `NSE_Improvement_Plan_20261205_DEPLOYMENT_CHECKLIST.md` (desktop procedure). `Set-ExecutionLaunchSchedule.ps1` was removed; the existing `NiftySignal Paper Start` task remains the only launcher and no 09:25 scheduler is created (checklist section 7). The pin in `Start-PaperSession.ps1` and the manifest sit outside the hashed package, so there is no circular hash.
 
 Branch `feature/nse-improvement-plan-20261205`; baseline `d035940` (deployed), `f0cfe5a` (integration), closure `e06914e`. Local commits only: nothing merged, pushed or deployed; production untouched; no live orders; no production database touched.
 
