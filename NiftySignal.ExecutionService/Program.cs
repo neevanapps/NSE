@@ -31,6 +31,16 @@ if (args is ["--export-avg5-pairs", var fromText, var toText, var csvPath])
     return;
 }
 
+// read-only: --list-strategies prints one JSON object per strategy file of the configured strategy folder (identity, version, enabled, config hash, quantity, capital, risk, AVG5 parent); no database, no service
+if (args is ["--list-strategies"])
+{
+    var cfg = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json", optional: false).AddJsonFile("appsettings.Local.json", optional: true).Build();
+    var setup = ExecutionSetup.Load(ExecutionServiceOptions.Bind(cfg), AppContext.BaseDirectory);
+    foreach (var c in setup.Strategies.Select(s => s.Config).Concat(setup.Disabled).OrderBy(c => c.Identity.StrategyId, StringComparer.Ordinal))
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { id = c.Identity.StrategyId, version = c.Identity.Version, enabled = c.Enabled, hash = c.Identity.Hash, lots = c.Lots, capital = c.VirtualCapital, maxDailyTrades = c.Risk.MaxDailyTrades, maxDailyLoss = c.Risk.MaxDailyLoss, avg5Parent = c.Avg5Parent }));
+    return;
+}
+
 try
 {
     // the post-deploy verification looks for this line: it proves which source revision the running process was built from

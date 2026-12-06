@@ -37,6 +37,8 @@ function Invoke-Target([scriptblock]$Block, [object[]]$Arguments) {
 
 $state = Invoke-Target {
     param($svc, $task)
+    $paperStart = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
+            $_.Actions | Where-Object { ("$($_.Execute) $($_.Arguments)") -match 'Start-PaperSession' } } | ForEach-Object { $_.TaskName })
     $service = Get-CimInstance Win32_Service -Filter "Name='$svc'" -ErrorAction SilentlyContinue
     $launchers = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
             $_.Actions | Where-Object { ("$($_.Execute) $($_.Arguments)") -match [regex]::Escape($svc) } } | ForEach-Object { $_.TaskName })
@@ -44,6 +46,7 @@ $state = Invoke-Target {
         TimeZone  = (Get-TimeZone).Id
         Service   = if ($service) { [pscustomobject]@{ Name = $service.Name; StartMode = $service.StartMode; State = $service.State } } else { $null }
         Launchers = $launchers
+        PaperStart = $paperStart
     }
 } @($ServiceName, $TaskName)
 
@@ -51,6 +54,7 @@ Write-Host "Machine time zone: $($state.TimeZone)"
 if ($state.TimeZone -ne 'India Standard Time') { throw "The machine is not on India Standard Time ($($state.TimeZone)); a $LaunchTime trigger would not be 09:25 IST. Not proceeding." }
 if ($state.Service) { Write-Host ("Service: {0} StartMode={1} State={2}" -f $state.Service.Name, $state.Service.StartMode, $state.Service.State) } else { Write-Warning "Service $ServiceName does not exist on this machine." }
 Write-Host ("Scheduled tasks that already start the service: " + $(if ($state.Launchers.Count) { $state.Launchers -join ', ' } else { 'none' }))
+Write-Host ("Existing paper-start task(s) (Start-PaperSession.ps1): " + $(if ($state.PaperStart.Count) { $state.PaperStart -join ', ' } else { 'none' }) + ' -- complementary, NOT replaced: it starts Dashboard/Host/Observer if stopped, waits for the login and activates paper Execution from 09:30; it does not start the Execution service before activation.')
 $others = @($state.Launchers | Where-Object { $_ -ne $TaskName })
 if ($others.Count) { Write-Warning "Other task(s) already launch the service ($($others -join ', ')): remove or disable them first, otherwise the service would be started twice." }
 

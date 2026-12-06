@@ -85,8 +85,8 @@
     "maxConcurrent": 1
   },
   "risk": {
-    "maxDailyLoss": 1500,
-    "maxDailyTrades": 5,
+    "maxDailyLoss": 10000,
+    "maxDailyTrades": 20,
     "onBreach": {
       "blockEntries": true,
       "liquidation": "None"
