@@ -326,6 +326,49 @@ public sealed class ImprovementPlanTests
         Assert.Empty(rig.Of<EntryOrderPlaced>().Where(o => o.Right == OptionRight.Put));
     }
 
+    [Fact]
+    public void ActivityFilter_APermittedEntryEvaluation_IsRecordedOnce_WithTheExactNumbers_AndABlockedOneAsARejection()
+    {
+        var rig = new Rig([Load("FUT_DEPTH_L5_5_10")], ActivityEntryFilter.Default);
+        for (var s = 1; s <= 25; s++) rig.Bar(s, WithActivity(1_000, null, 0));
+        rig.Bar(26, WithActivity(200, null, 1));
+        var passed = Assert.Single(rig.Of<ActivityFilterPassed>());
+        Assert.Equal("signal", passed.Path);
+        Assert.Contains("200", passed.Status);
+        Assert.Contains("130", passed.Status);
+        for (var t = 2; t <= 40; t += 2) rig.Tick(t);                         // quote updates never re-evaluate or re-log the decision
+        Assert.Single(rig.Of<ActivityFilterPassed>());
+        Assert.Empty(rig.Of<EntryRejected>().Where(r => r.Reason == RejectionReason.ActivityFilter));
+
+        var dead = new Rig([Load("FUT_DEPTH_L5_5_10")], ActivityEntryFilter.Default);
+        for (var s = 1; s <= 25; s++) dead.Bar(s, WithActivity(1_000, null, 0));
+        dead.Bar(26, WithActivity(50, null, 1));
+        Assert.Empty(dead.Of<ActivityFilterPassed>());
+        var rej = Assert.Single(dead.Of<EntryRejected>(), r => r.Reason == RejectionReason.ActivityFilter);
+        Assert.Contains("50", rej.Detail);
+
+        var off = new Rig([Load("FUT_DEPTH_L5_5_10")]);
+        for (var s = 1; s <= 25; s++) off.Bar(s, WithActivity(1_000, null, 0));
+        off.Bar(26, WithActivity(1, null, 1));
+        Assert.Empty(off.Of<ActivityFilterPassed>());                          // a disabled filter records nothing
+    }
+
+    [Fact]
+    public void ActivityFilter_AParentBoundAvg5Intent_IsRecordedOncePerIntent_NeverPerCycle()
+    {
+        var rig = new Rig([Load(Parent), Load(Child)], ActivityEntryFilter.Default);
+        for (var s = 1; s <= 25; s++) rig.Bar(s, WithActivity(1_000, null, 0));
+        rig.Bar(26, WithActivity(1_000, null, 1));
+        rig.Tick(2, average: 100);                                           // the original fills; the AVG5 condition is not met
+        Assert.Single(rig.Of<ActivityFilterPassed>(Child), p => p.Path == "avg5-parent");
+        rig.Bar(27, WithActivity(10, null, 1), rig.Averages(100, 27));       // a dead market while the AVG5 intent waits
+        for (var t = 2; t <= 60; t += 2) rig.Tick(t, average: 500);          // the Avg5 condition holds but the activity filter blocks
+        Assert.Empty(rig.Of<EntryOrderPlaced>(Child));
+        var rej = Assert.Single(rig.Of<EntryRejected>(Child), r => r.Reason == RejectionReason.ActivityFilter);
+        Assert.NotNull(rej.IntentId);
+        Assert.Single(rig.Of<ActivityFilterPassed>(Child));
+    }
+
     // ================= Item 2: parent-bound AVG5 =================
 
     const string Parent = "FUT_DEPTH_L5_5_10", Child = "FUT_DEPTH_L5_5_10_AVG5";

@@ -108,6 +108,15 @@ public abstract record PaperEvent(string EventId, string StrategyId, string Conf
     public abstract string Kind { get; }
 }
 
+/// <summary>
+/// The Activity/s filter PERMITTED a new entry evaluation (Improvement Plan Item 6 observability; a blocked evaluation is the <see cref="EntryRejected"/> event with reason ActivityFilter). One per signal (immediate / reversal entries) or
+/// one per parent-bound AVG5 intent, never per tick. <see cref="Status"/> carries the exact current / baseline / floor numbers; <see cref="Path"/> is "signal" or "avg5-parent".
+/// </summary>
+public sealed record ActivityFilterPassed(string EventId, string StrategyId, string ConfigHash, int BarSeq, DateTimeOffset At, OptionRight Right, string Path, string Status) : PaperEvent(EventId, StrategyId, ConfigHash, BarSeq, At)
+{
+    public override string Kind => "ActivityFilterPassed";
+}
+
 public sealed record EntryRejected(string EventId, string StrategyId, string ConfigHash, int BarSeq, DateTimeOffset At, OptionRight? Right, string? IntentId, RejectionReason Reason, string Detail) : PaperEvent(EventId, StrategyId, ConfigHash, BarSeq, At)
 {
     public override string Kind => "EntryRejected";

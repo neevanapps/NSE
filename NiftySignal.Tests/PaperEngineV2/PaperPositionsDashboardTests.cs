@@ -315,4 +315,49 @@ public sealed class PaperPositionsDashboardTests
         tracker.Delivered(healthy);
         Assert.Null(tracker.Due(healthy));
     }
+
+    sealed class NoTelegram : NiftySignal.Notifications.ITelegramTextSender
+    {
+        public Task<NiftySignal.Notifications.TelegramDocumentResult> SendAsync(string text, CancellationToken ct) => Task.FromResult(new NiftySignal.Notifications.TelegramDocumentResult(NiftySignal.Notifications.TelegramDocumentOutcome.Sent, 1));
+    }
+
+    sealed class FixedClock(DateTimeOffset at) : TimeProvider { public override DateTimeOffset GetUtcNow() => at; }
+
+    static async Task<string> RenderBannerAsync(ExecutionStateView? state, DateTimeOffset now)
+    {
+        var options = Microsoft.Extensions.Options.Options.Create(new ExecutionHealthOptions { Required = true });
+        var monitor = new ExecutionHealthMonitor(_ => Task.FromResult(state), new NoTelegram(), options, new FixedClock(now), Microsoft.Extensions.Logging.Abstractions.NullLogger<ExecutionHealthMonitor>.Instance);
+        await monitor.CheckAsync(default);
+        var services = new ServiceCollection().AddLogging().AddSingleton(monitor).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        return await renderer.Dispatcher.InvokeAsync(async () => System.Net.WebUtility.HtmlDecode((await renderer.RenderComponentAsync<ExecutionHealthBanner>(ParameterView.Empty)).ToHtmlString()));
+    }
+
+    /// <summary>Optional: when NSE_RENDER_DUMP_DIR is set, writes the two positions grids (all four new strategies, open, closed and unavailable rows) and the awaiting-start / missed-start banners as standalone pages with the Dashboard stylesheet.</summary>
+    [Fact]
+    public async Task Render_OptionalDumpForBrowserInspection()
+    {
+        var dir = Environment.GetEnvironmentVariable("NSE_RENDER_DUMP_DIR");
+        if (string.IsNullOrWhiteSpace(dir)) return;
+        Directory.CreateDirectory(dir);
+        string[] four = ["FUT_DEPTH_L5_5_10", "FUT_DEPTH_L5_5_10_AVG5", "FUT_OPT_VOTE_7_OF_9", "FUT_OPT_VOTE_7_OF_9_AVG5"];
+        var strategies = four.Select(i => Status(i)).ToList();
+        var o1 = Position(four[0], "a", PositionState.Open, remaining: 65, partialNet: 900m);
+        var o2 = Position(four[1], "b", PositionState.Open, remaining: 130);
+        var o3 = Position(four[2], "c", PositionState.Open);                                       // no mark: its money figures (and the total) are unavailable, never zero
+        var c1 = Position(four[0], "c1", PositionState.Closed, net: 500m, gross: 560m);
+        var c2 = Position(four[1], "c2", PositionState.Closed, net: -200m, gross: -150m);
+        var full = PaperPositionsProjection.Build(Now, State([o1, o2, c1, c2], strategies: strategies), Marks(Mark(o1, 110), Mark(o2, 90)), Stale);
+        var withGap = PaperPositionsProjection.Build(Now, State([o1, o2, o3, c1, c2], strategies: strategies), Marks(Mark(o1, 110), Mark(o2, 90)), Stale);
+        var root = TradingRoot();
+        var css = File.ReadAllText(Path.Combine(root, "NiftySignal.Dashboard", "wwwroot", "app.css")) + File.ReadAllText(Path.Combine(root, "NiftySignal.Dashboard", "Components", "Dashboard", "PaperEngineV2PositionsSection.razor.css"));
+        string Page(string title, string body) => "<!doctype html><meta charset=utf-8><title>" + title + "</title><style>:root{--surface:#12161c;--border:#2a3340;--text-dim:#8b97a8;--warn:#dbab09;--bg:#0d1117;--text:#e6edf3;--pos:#2ea043;--neg:#f85149}body{margin:0;background:#0d1117;color:#e6edf3;font-family:Segoe UI,Arial,sans-serif;font-size:14px;padding:12px}" + css + "</style>" + body;
+        File.WriteAllText(Path.Combine(dir, "positions-totals.html"), Page("positions totals", await RenderAsync(full)));
+        File.WriteAllText(Path.Combine(dir, "positions-totals-unavailable.html"), Page("positions totals unavailable", await RenderAsync(withGap)));
+        var awaiting = State([], heartbeat: IstAt(15, 31).AddDays(-1));
+        File.WriteAllText(Path.Combine(dir, "banner-awaiting-start.html"), Page("awaiting start", await RenderBannerAsync(awaiting, IstAt(9, 16))));
+        File.WriteAllText(Path.Combine(dir, "banner-missed-start.html"), Page("missed start", await RenderBannerAsync(awaiting, IstAt(9, 31))));
+    }
+
+    static string TradingRoot() => NiftySignal.Tests.Trading.Data.TradingModelTests.RepoRoot();
 }

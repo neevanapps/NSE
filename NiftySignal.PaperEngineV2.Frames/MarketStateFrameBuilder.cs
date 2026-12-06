@@ -159,6 +159,9 @@ public sealed class MarketStateFrameBuilder
             {
                 var row = futuresDepth.FirstOrDefault(d => d.Window.Name == SummaryWindow.All[i].Name);
                 if (row is null || row.FromBar is null) continue;
+                // a PARTIAL window (some bar of it has no usable Top-5 row, e.g. the completed bar's sidecar is not persisted yet, so the sums would cover only the earlier bars) is shown by the Dashboard with its
+                // coverage, but it is not the window a strategy was approved on: no value is published (Unknown, never a vote on fewer bars, never zero). It recovers when the authoritative rows are all present.
+                if (row.Status != CoverageStatus.Full) continue;
                 var w = (SummaryWindowId)i;
                 var raw = row.Imbalance.Raw; var pct = row.Imbalance.Ratio;
                 Put(list, FutDepthRaw, w, raw); Put(list, FutDepthPct, w, pct);

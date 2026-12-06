@@ -204,6 +204,54 @@ public sealed class AdaptiveScreenshotTests
         Assert.Equal(900, new AdaptiveScreenshotOptions().BackoffSeconds(20));       // capped
     }
 
+    /// <summary>A renderer whose capture fails for the first <c>failures</c> attempts of a job (the summary grids of a historical session render late), then succeeds.</summary>
+    sealed class LateGridRenderer(Dictionary<long, int> failuresByJob) : IAdaptiveScreenshotRenderer
+    {
+        public readonly Dictionary<long, int> Calls = [];
+        public async Task CaptureAsync(AdaptiveScreenshotJobRow job, string path, CancellationToken ct)
+        {
+            Calls[job.Id] = Calls.GetValueOrDefault(job.Id) + 1;
+            if (Calls[job.Id] <= failuresByJob.GetValueOrDefault(job.Id)) throw new InvalidOperationException("required summary grid 'summary-total' did not render within 15 s (Market summary unavailable)");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllBytesAsync(path, [137, 80, 78, 71, 13, 10, 26, 10], ct);
+        }
+    }
+
+    [Fact]
+    public async Task Processor_AHistoricalJobThatKeepsFailing_NeverStarvesACurrentJob_IsNeverMarkedDelivered_AndRecoversAfterTheGridsAppear()
+    {
+        await using var db = Database();
+        var historical = AdaptiveScreenshotSchedule.New(1, Day.AddDays(-1), 20, AdaptiveScreenshotKind.FiveBars, Cutoff.AddDays(-1), Cutoff.AddDays(-1));
+        var current = AdaptiveScreenshotSchedule.New(2, Day, 20, AdaptiveScreenshotKind.FiveBars, Cutoff, Cutoff);
+        db.AddRange(historical, current); await db.SaveChangesAsync();
+        var root = Path.Combine(Path.GetTempPath(), "adaptive-screenshot-test-" + Guid.NewGuid());
+        try
+        {
+            var renderer = new LateGridRenderer(new() { [historical.Id] = 3 });                    // the historical grids are unavailable for the first three attempts only
+            var sender = new Sender(TelegramDocumentOutcome.Sent);
+            var processor = new AdaptiveScreenshotProcessor(renderer, sender, Options.Create(new AdaptiveScreenshotOptions { OutputDirectory = root, MaxCaptureAttempts = 8 }), new Clock(), null, new PollingFailureLogger(new CaptureLog()));
+            var t = Cutoff;
+            await processor.ProcessOneAsync(db, t, default);                                       // oldest job first: it fails and is pushed into the future (60 s backoff)
+            Assert.Equal((AdaptiveScreenshotStatus.Pending, t.AddSeconds(60)), (historical.Status, historical.NextAttemptUtc));
+            Assert.Null(historical.SentAtUtc);
+            Assert.Equal(0, sender.Count);                                                          // a failed capture sends nothing and is never marked delivered
+            await processor.ProcessOneAsync(db, t, default);                                       // the SAME instant: the current job is next, not blocked behind the historical failure
+            Assert.Equal(AdaptiveScreenshotStatus.Sent, current.Status);
+            Assert.Equal(1, sender.Count);
+            Assert.Equal(AdaptiveScreenshotStatus.Pending, historical.Status);
+
+            for (var i = 0; i < 2; i++) { t = historical.NextAttemptUtc; await processor.ProcessOneAsync(db, t, default); }
+            Assert.Equal(3, historical.Attempts);
+            Assert.Equal(AdaptiveScreenshotStatus.Pending, historical.Status);
+            t = historical.NextAttemptUtc; await processor.ProcessOneAsync(db, t, default);       // fourth attempt: the grids are there
+            Assert.Equal(AdaptiveScreenshotStatus.Sent, historical.Status);
+            Assert.NotNull(historical.SentAtUtc);
+            Assert.Equal(2, sender.Count);
+            Assert.Equal(1, renderer.Calls[current.Id]);                                           // the current job was captured exactly once
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
     [Fact]
     public async Task Processor_Rejected_RetriesOriginalImageNotRecaptured()
     {

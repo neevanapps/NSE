@@ -76,12 +76,15 @@ public sealed partial class PaperLiveDataService(IDbContextFactory<TradingDbCont
     DateTimeOffset _schemaCheckedAt;
     bool _absentAnnounced;
 
+    /// <summary>Test seam: the clock the probe cache ages against.</summary>
+    internal Func<DateTimeOffset> ProbeClock { get; set; } = () => DateTimeOffset.UtcNow;
+
     /// <summary>Test seam / diagnostics: the last cached result of the legacy-ledger probe (null = not probed yet).</summary>
     public bool? LegacyLedgerPresent { get { lock (_schemaGate) return _schemaPresent; } }
 
     async Task<bool> LedgerSchemaPresentAsync(TradingDbContext db, CancellationToken ct)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = ProbeClock();
         lock (_schemaGate)
         {
             if (_schemaPresent is { } cached && now - _schemaCheckedAt < (cached ? PresentRecheck : AbsentRecheck)) return cached;
@@ -119,6 +122,21 @@ public sealed partial class PaperLiveDataService(IDbContextFactory<TradingDbCont
 
     /// <summary>The latest run (by trade date, then run id), or null when nothing was recorded yet.</summary>
     public async Task<PaperLiveView?> LoadLatestAsync(DateOnly? tradeDate = null, CancellationToken ct = default)
+    {
+        try
+        {
+            return await LoadLatestCoreAsync(tradeDate, ct);
+        }
+        catch (Npgsql.PostgresException ex) when (ex.SqlState == "42P01")
+        {
+            // the schema vanished after a positive probe: treat it as absent from now on (re-probed on the slow cadence) and report once; every other failure still propagates to the caller
+            lock (_schemaGate) { _schemaPresent = false; _schemaCheckedAt = ProbeClock(); _absentAnnounced = true; }
+            failures?.Report("PaperLiveDataService.LegacyLedgerAbsent", ex, "legacy 'trading' ledger relation disappeared mid-run; legacy paper-live panels are hidden until the next probe");
+            return null;
+        }
+    }
+
+    async Task<PaperLiveView?> LoadLatestCoreAsync(DateOnly? tradeDate, CancellationToken ct)
     {
         if (factory is null)
         {

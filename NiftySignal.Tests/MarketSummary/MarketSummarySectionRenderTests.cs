@@ -173,6 +173,14 @@ public class MarketSummarySectionRenderTests
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, "summary-full.html"), Page(full));
         File.WriteAllText(Path.Combine(dir, "summary-partial.html"), Page(partial));
+        // Futures Depth Imb L5 (Inv): raw +0.4 (bid 700 / ask 300) is displayed once inverted as -0.400 (-40.00); a window with a missing bar shows its coverage and the 100-bar window of a short session is unavailable
+        var bullish = Enumerable.Range(1, 120).ToDictionary(i => i, i => new DepthBar(i, 700, 300, 3, null, null, 0, 10, 100));
+        var bearish = Enumerable.Range(1, 120).ToDictionary(i => i, i => new DepthBar(i, 300, 700, 3, null, null, 0, 10, 100));
+        var gap = Enumerable.Range(1, 120).Where(i => i != 120 && i != 117).ToDictionary(i => i, i => new DepthBar(i, 700, 300, 3, null, null, 0, 10, 100));
+        File.WriteAllText(Path.Combine(dir, "summary-depth-bullish-raw.html"), Page(await RenderAsync(View(120) with { FuturesDepth = DepthSummaryCalculator.Futures(bullish, 120) })));
+        File.WriteAllText(Path.Combine(dir, "summary-depth-bearish-raw.html"), Page(await RenderAsync(View(120) with { FuturesDepth = DepthSummaryCalculator.Futures(bearish, 120) })));
+        File.WriteAllText(Path.Combine(dir, "summary-depth-partial.html"), Page(await RenderAsync(View(120) with { FuturesDepth = DepthSummaryCalculator.Futures(gap, 120) })));
+        File.WriteAllText(Path.Combine(dir, "summary-depth-short-session.html"), Page(await RenderAsync(View(30, (seq, tok) => tok == "CE25900" && seq == 28) with { FuturesDepth = DepthSummaryCalculator.Futures(bullish.Where(k => k.Key <= 30).ToDictionary(k => k.Key, k => k.Value), 30) })));
     }
 
     // ---- IV / Delta / Vega cells: percentage points of the per-contract mean, in all three Total grids ----

@@ -72,16 +72,18 @@ public class ExecutionPerformanceTests(ITestOutputHelper output)
     static MarketStateFrame Light(int seq) => ExecFixtures.Fr(seq, dir: seq % 9 == 5 ? 10 : seq % 9 == 8 ? -10 : 0, fut: seq % 13 == 0 ? -60 : 1, quotes: Book(seq));
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(10)]
-    [InlineData(30)]
-    public void Engine_InMemory_PerFrameLatencyAndAllocation(int strategies)
+    [InlineData(1, false)]
+    [InlineData(10, false)]
+    [InlineData(30, false)]
+    [InlineData(30, true)]       // the Activity/s entry filter enabled (these frames carry no activity metric, so every entry is blocked: the filter's evaluation and its rejection events are on the path every bar)
+    public void Engine_InMemory_PerFrameLatencyAndAllocation(int strategies, bool activityFilter)
     {
+        var options = ExecFixtures.Options() with { Activity = activityFilter ? ActivityEntryFilter.Default : ActivityEntryFilter.Off };
         var frames = Enumerable.Range(1, Bars).Select(Light).ToList();
-        var warm = new PaperEngine(Grid(strategies), ExecFixtures.Options());
+        var warm = new PaperEngine(Grid(strategies), options);
         ExecFixtures.Run(warm, frames.Take(40));               // JIT warm-up
 
-        var engine = new PaperEngine(Grid(strategies), ExecFixtures.Options());
+        var engine = new PaperEngine(Grid(strategies), options);
         var us = new List<double>(Bars);
         MarketStateFrame? prev = null;
         var alloc0 = GC.GetAllocatedBytesForCurrentThread();
@@ -94,10 +96,10 @@ public class ExecutionPerformanceTests(ITestOutputHelper output)
         }
 
         var perFrameKb = (GC.GetAllocatedBytesForCurrentThread() - alloc0) / (double)Bars / 1024d;
-        var line = $"engine in-memory strategies={strategies} {Pct(us)} alloc/frame={perFrameKb:0.0} KB events={engine.Events.Count} faulted={engine.Runtimes.Count(r => r.Faulted)}";
+        var line = $"engine in-memory strategies={strategies} activityFilter={activityFilter} {Pct(us)} alloc/frame={perFrameKb:0.0} KB events={engine.Events.Count} faulted={engine.Runtimes.Count(r => r.Faulted)}";
         Report(line);
         Assert.Equal(0, engine.Runtimes.Count(r => r.Faulted));
-        Assert.NotEmpty(engine.Events);
+        if (!activityFilter) Assert.NotEmpty(engine.Events);
         Assert.True(us.OrderBy(x => x).ElementAt((int)(us.Count * 0.99)) < 20_000, line);       // a frame is one bar (minutes apart); 20 ms is a regression guard, not a target
     }
 

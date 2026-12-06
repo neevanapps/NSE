@@ -1,0 +1,188 @@
+<!doctype html><meta charset=utf-8><style>:root{--surface:#12161c;--border:#2a3340;--text-dim:#8b97a8;--warn:#dbab09}body{margin:0;background:#0d1117;color:#e6edf3;font-family:Segoe UI,Arial,sans-serif;font-size:14px;padding:20px}/* Market Summary grids. This component has its own CSS-isolation scope, so the shared "adaptive" table look is restated here (the panel's scoped rules do not reach child-component markup). Compact on purpose: 23 core columns must fit a 1920 px capture. */
+.adaptive-grid-section {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+}
+
+.adaptive-grid-section h3 {
+    margin: 0 0 10px;
+    font-size: .95rem;
+}
+
+.adaptive-subtitle {
+    margin: 10px 0 4px;
+    font-size: .8rem;
+    font-weight: 600;
+    letter-spacing: .04em;
+}
+
+.adaptive-note {
+    margin: 4px 0 8px;
+    color: var(--text-dim);
+    font-size: .78rem;
+}
+
+.adaptive-pending {
+    color: var(--text-dim);
+    font-style: italic;
+}
+
+.adaptive-alert {
+    display: block;
+    color: var(--warn, #dbab09);
+}
+
+.adaptive-table-wrap {
+    overflow-x: auto;
+    max-width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
+.adaptive-table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: .7rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.adaptive-table th,
+.adaptive-table td {
+    white-space: nowrap;
+    padding: 4px 3px;
+    border-bottom: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    text-align: right;
+}
+
+.adaptive-table th {
+    background: var(--surface);
+    color: var(--text-dim);
+    font-weight: 600;
+}
+
+.adaptive-table td:first-child,
+.adaptive-table th:first-child {
+    text-align: left;
+}
+
+/* The coverage text (with per-family deficits) wraps instead of widening the table: no horizontal overflow at 1920 px. */
+.adaptive-table td[data-coverage] {
+    text-align: left;
+    font-size: .66rem;
+    white-space: normal;
+    min-width: 7rem;
+    max-width: 14rem;
+}
+
+.adaptive-table td[data-coverage="Partial"] {
+    color: var(--warn, #dbab09);
+}
+
+.adaptive-table td[data-coverage="Insufficient"] {
+    color: var(--text-dim);
+}
+
+/* Futures directional tint: sign only (positive = bullish, negative = bearish), same colours as the Options Direction cells; zero and unavailable stay neutral. */
+.adaptive-signed.val-pos {
+    background: rgba(63, 185, 80, .16);
+}
+
+.adaptive-signed.val-neg {
+    background: rgba(248, 81, 73, .16);
+}
+
+/* Lower / ATM / Upper TOTAL grids: always stacked one per row (ITM-shifted, ATM, OTM-shifted) at full width (each table still scrolls inside its own wrapper). */
+.total-grids {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.total-grid-cell {
+    width: 100%;
+    min-width: 0;
+}
+
+/* Item 4 (2026-12-05): one numeric column width and right alignment across the Futures Summary and the three options TOTAL grids. Fixed layout: every
+   numeric column gets the same share of the width regardless of its content (a long fraction/count suffix can no longer inflate one column, e.g. the futures
+   depth column); headers wrap; a cell that is still too long wraps at its spaces instead of widening the column. */
+.adaptive-table-compact {
+    table-layout: fixed;
+    min-width: 1700px;
+}
+
+.adaptive-table-compact th {
+    white-space: normal;
+    line-height: 1.15;
+    vertical-align: bottom;
+}
+
+.adaptive-table-compact td {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.adaptive-table-compact th:first-child,
+.adaptive-table-compact td:first-child {
+    width: 5.5rem;
+}
+
+.adaptive-table-compact th:nth-child(2),
+.adaptive-table-compact td:nth-child(2) {
+    width: 11rem;
+    max-width: none;
+}
+</style><main class=adaptive-capture><section class="adaptive-grid-section market-summary" data-testid="market-summary" b-onzzx54ufq><h3 b-onzzx54ufq>MARKET SUMMARY <span class="text-faint" b-onzzx54ufq>completed bars only · windows end at the same completed bar · Direction = CE − PE, OI = PE − CE · IV / Delta / Vega Dir = average CE % change − average PE % change, in percentage points (pp) · Futures / CE / PE MicroDev is shown INVERTED (displayed = −raw MicroDev); every MicroDev Dir is the RAW CE − PE: a display convention, not a change to the metric or to any trading rule. · Futures Depth Imb L5 is shown INVERTED (displayed = −raw imbalance, % and colour); the options Depth L5 Dir columns are NOT inverted: a display convention only.</span></h3><div class="adaptive-note" data-testid="market-summary-basket" data-end-bar="120" b-onzzx54ufq>
+            Basket (fixed for all windows): expiry 03-Nov-2026 · centre 26000 · step 50 · through completed bar 120.
+</div><div class="adaptive-subtitle" data-testid="summary-futures-title" b-onzzx54ufq>FUTURES SUMMARY</div>
+        <div class="adaptive-table-wrap" b-onzzx54ufq><table class="adaptive-table adaptive-table-compact" data-grid="summary-futures" b-onzzx54ufq><thead b-onzzx54ufq><tr b-onzzx54ufq><th b-onzzx54ufq>Window</th><th b-onzzx54ufq>Coverage</th><th b-onzzx54ufq>Price Δ</th><th b-onzzx54ufq>Volume</th>
+                    <th title="raw Strict delta (Strict delta / volume, %)" b-onzzx54ufq>Strict Δ</th><th title="raw Enriched delta (/ classified volume, %)" b-onzzx54ufq>Enriched Δ</th>
+                    <th title="usable-seconds weighted MicroDev (TOB x 100), displayed inverted: displayed = −raw" b-onzzx54ufq>MicroDev (Inv)</th><th title="net OFI (net / gross, %)" b-onzzx54ufq>OFI</th><th b-onzzx54ufq>OI Δ</th><th b-onzzx54ufq>Activity /s</th>
+                    <th title="Top-5 Notional Depth Imbalance L5 (EVENT-BASED) = (ΣBid − ΣAsk) / (ΣBid + ΣAsk) of the window's accumulated notionals: every distinct coherent five-level snapshot counts once, no time weighting (shown as fraction (ratio %)). Unavailable when the Top-5 sidecar is off or no bar had an eligible depth event. Sign is a hypothesis. DISPLAYED INVERTED: displayed = −raw (value, % and colour); the stored raw value is unchanged." b-onzzx54ufq>Depth Imb L5 (Inv)</th>
+                    <th title="Top-5 OFI5 = ΣNet / ΣGross of the window (price-aligned transitions, D10 conditional bridging); raw (ratio %). Sign is a hypothesis." b-onzzx54ufq>OFI5</th><th title="Top-5 MicroDev5Proxy (EVENT-BASED) = ΣMicroDev5 / ΣEvents; ratio = mean TOB5 × 100; displayed inverted like the Level-1 MicroDev: displayed = −raw. Sign is a hypothesis." b-onzzx54ufq>MicroDev5 (Inv)</th>
+                    <th title="India VIX level at the window end (latest valid observation at or before the boundary, within the freshness limit)" b-onzzx54ufq>VIX</th><th title="VIX change over the window (end − start)" b-onzzx54ufq>VIX Δ</th><th title="VIX change / start VIX × 100" b-onzzx54ufq>VIX Δ%</th><th title="age of the end observation at the boundary" b-onzzx54ufq>VIX age</th></tr></thead>
+                <tbody b-onzzx54ufq><tr data-window="5 Bars" b-onzzx54ufq><td class="sticky-col" b-onzzx54ufq>5 Bars</td>
+                        <td title="all expected contracts have every bar of the window" data-coverage="Full" b-onzzx54ufq>5/5 – FULL</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>1.00 (0.00)</td><td b-onzzx54ufq>68,250</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>500 (0.73)</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>25 (2.38)</td><td class="adaptive-signed val-neg" data-sign="neg" b-onzzx54ufq>-0.10 (-10.00)</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>25 (10.00)</td><td b-onzzx54ufq>10 (1.00)</td>
+                            <td b-onzzx54ufq>455.0</td><td data-col="depth-imb-l5" class="adaptive-signed val-pos" data-sign="pos" title="bars with usable depth 5/5 · 15 ev; displayed = −raw">0.400 (40.00)</td>
+                        <td data-col="ofi5" class="adaptive-signed val-pos" data-sign="pos" title="ΣNet / ΣGross OFI5 of the window">50 (10.00)</td><td data-col="microdev5" data-sign="none" title="unavailable: no bar of the window has usable evidence. FUTURE [future]: 0/5 bars qualify, 5 with a sidecar row, 0 events; no depth message in the bar: 5 bars (116, 117, 118, 119, 120)">—</td>
+                        <td title="VIX unavailable: not loaded">—</td><td>—</td><td>—</td><td>—</td></tr><tr data-window="10 Bars" b-onzzx54ufq><td class="sticky-col" b-onzzx54ufq>10 Bars</td>
+                        <td title="all expected contracts have every bar of the window" data-coverage="Full" b-onzzx54ufq>10/10 – FULL</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>1.00 (0.00)</td><td b-onzzx54ufq>1,36,500</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>1000 (0.73)</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>50 (2.38)</td><td class="adaptive-signed val-neg" data-sign="neg" b-onzzx54ufq>-0.10 (-10.00)</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>50 (10.00)</td><td b-onzzx54ufq>10 (1.00)</td>
+                            <td b-onzzx54ufq>455.0</td><td data-col="depth-imb-l5" class="adaptive-signed val-pos" data-sign="pos" title="bars with usable depth 10/10 · 30 ev; displayed = −raw">0.400 (40.00)</td>
+                        <td data-col="ofi5" class="adaptive-signed val-pos" data-sign="pos" title="ΣNet / ΣGross OFI5 of the window">100 (10.00)</td><td data-col="microdev5" data-sign="none" title="unavailable: no bar of the window has usable evidence. FUTURE [future]: 0/10 bars qualify, 10 with a sidecar row, 0 events; no depth message in the bar: 10 bars (111, 112, 113, 114, 115, …)">—</td>
+                        <td title="VIX unavailable: not loaded">—</td><td>—</td><td>—</td><td>—</td></tr><tr data-window="50 Bars" b-onzzx54ufq><td class="sticky-col" b-onzzx54ufq>50 Bars</td>
+                        <td title="all expected contracts have every bar of the window" data-coverage="Full" b-onzzx54ufq>50/50 – FULL</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>1.00 (0.00)</td><td b-onzzx54ufq>6,82,500</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>5000 (0.73)</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>250 (2.38)</td><td class="adaptive-signed val-neg" data-sign="neg" b-onzzx54ufq>-0.10 (-10.00)</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>250 (10.00)</td><td b-onzzx54ufq>10 (1.00)</td>
+                            <td b-onzzx54ufq>455.0</td><td data-col="depth-imb-l5" class="adaptive-signed val-pos" data-sign="pos" title="bars with usable depth 50/50 · 150 ev; displayed = −raw">0.400 (40.00)</td>
+                        <td data-col="ofi5" class="adaptive-signed val-pos" data-sign="pos" title="ΣNet / ΣGross OFI5 of the window">500 (10.00)</td><td data-col="microdev5" data-sign="none" title="unavailable: no bar of the window has usable evidence. FUTURE [future]: 0/50 bars qualify, 50 with a sidecar row, 0 events; no depth message in the bar: 50 bars (71, 72, 73, 74, 75, …)">—</td>
+                        <td title="VIX unavailable: not loaded">—</td><td>—</td><td>—</td><td>—</td></tr><tr data-window="100 Bars" b-onzzx54ufq><td class="sticky-col" b-onzzx54ufq>100 Bars</td>
+                        <td title="all expected contracts have every bar of the window" data-coverage="Full" b-onzzx54ufq>100/100 – FULL</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>1.00 (0.00)</td><td b-onzzx54ufq>13,65,000</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>10000 (0.73)</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>500 (2.38)</td><td class="adaptive-signed val-neg" data-sign="neg" b-onzzx54ufq>-0.10 (-10.00)</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>500 (10.00)</td><td b-onzzx54ufq>10 (1.00)</td>
+                            <td b-onzzx54ufq>455.0</td><td data-col="depth-imb-l5" class="adaptive-signed val-pos" data-sign="pos" title="bars with usable depth 100/100 · 300 ev; displayed = −raw">0.400 (40.00)</td>
+                        <td data-col="ofi5" class="adaptive-signed val-pos" data-sign="pos" title="ΣNet / ΣGross OFI5 of the window">1000 (10.00)</td><td data-col="microdev5" data-sign="none" title="unavailable: no bar of the window has usable evidence. FUTURE [future]: 0/100 bars qualify, 100 with a sidecar row, 0 events; no depth message in the bar: 100 bars (21, 22, 23, 24, 25, …)">—</td>
+                        <td title="VIX unavailable: not loaded">—</td><td>—</td><td>—</td><td>—</td></tr><tr data-window="Day" b-onzzx54ufq><td class="sticky-col" b-onzzx54ufq>Day</td>
+                        <td title="all expected contracts have every bar of the window" data-coverage="Full" b-onzzx54ufq>120/120 – FULL</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>1.00 (0.00)</td><td b-onzzx54ufq>16,38,000</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>12000 (0.73)</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>600 (2.38)</td><td class="adaptive-signed val-neg" data-sign="neg" b-onzzx54ufq>-0.10 (-10.00)</td><td class="adaptive-signed val-pos" data-sign="pos" b-onzzx54ufq>600 (10.00)</td><td b-onzzx54ufq>10 (1.00)</td>
+                            <td b-onzzx54ufq>455.0</td><td data-col="depth-imb-l5" class="adaptive-signed val-pos" data-sign="pos" title="bars with usable depth 120/120 · 360 ev; displayed = −raw">0.400 (40.00)</td>
+                        <td data-col="ofi5" class="adaptive-signed val-pos" data-sign="pos" title="ΣNet / ΣGross OFI5 of the window">1200 (10.00)</td><td data-col="microdev5" data-sign="none" title="unavailable: no bar of the window has usable evidence. FUTURE [future]: 0/120 bars qualify, 120 with a sidecar row, 0 events; no depth message in the bar: 120 bars (1, 2, 3, 4, 5, …)">—</td>
+                        <td title="VIX unavailable: not loaded">—</td><td>—</td><td>—</td><td>—</td></tr></tbody></table></div><div class="total-grids" data-testid="summary-total-grids" b-onzzx54ufq><div class="total-grid-cell" b-onzzx54ufq>
+    <div class="adaptive-subtitle" data-testid="summary-total-title" b-onzzx54ufq>TOTAL SUMMARY - ATM <span class="text-faint" b-onzzx54ufq>10 contracts: CE 25900, PE 25900, CE 25950, PE 25950, CE 26000, PE 26000, CE 26050, PE 26050, CE 26100, PE 26100</span></div>
+    <div class="adaptive-table-wrap" b-onzzx54ufq><table class="adaptive-table adaptive-table-compact" data-grid="summary-total" b-onzzx54ufq><thead b-onzzx54ufq><tr b-onzzx54ufq><th b-onzzx54ufq>Window</th><th b-onzzx54ufq>Coverage</th>
+                <th b-onzzx54ufq>Price Dir</th><th b-onzzx54ufq>Roll Dir</th><th b-onzzx54ufq>Strict Dir</th><th b-onzzx54ufq>Enriched Dir</th>
+                <th title="PE − CE" b-onzzx54ufq>OI Dir</th><th title="raw CE − PE of the raw MicroDev values (NOT inverted; owner correction 2026-11-25)" b-onzzx54ufq>MicroDev Dir</th><th b-onzzx54ufq>OFI Dir</th>
+                <th title="average of each CE contract's IV % change − the same average for PE (percentage points). Start = the contract's value at the end of bar B−N (session start for Day)." b-onzzx54ufq>IV Chg% Dir</th><th title="as IV Chg% Dir, on the Delta MAGNITUDE: 100 × (|current| − |previous|) / |previous|" b-onzzx54ufq>Delta Chg% Dir</th><th title="as IV Chg% Dir, on Vega" b-onzzx54ufq>Vega Chg% Dir</th><th b-onzzx54ufq>Activity Dir</th>
+                <th title="Notional Depth L5 Direction (EVENT-BASED) = CE ratio − PE ratio. CE and PE are each normalized by their OWN pooled event notionals ΣBid + ΣAsk (every distinct coherent snapshot counts once, no time weighting) over contracts whose every bar of the window has an attested row with at least one eligible event; the count and event total are shown. Sign is a hypothesis." b-onzzx54ufq>Depth L5 Dir</th>
+                <th title="OFI5 Dir = (ΣCE net − ΣPE net) / (ΣCE gross + ΣPE gross) over contracts with an attested depth row in every bar (combined-denominator rule, as OFI Dir). Sign is a hypothesis." b-onzzx54ufq>OFI5 Dir</th>
+                <th title="MicroDev5 Dir = CE raw − PE raw of the EVENT-BASED MicroDev5Proxy (ΣMicroDev5 / ΣEvents per side), NOT inverted; ratio = (CE mean TOB5 − PE mean TOB5) / 2 × 100. Sign is a hypothesis." b-onzzx54ufq>MicroDev5 Dir</th></tr></thead>
+            <tbody b-onzzx54ufq><tr data-window="5 Bars" b-onzzx54ufq><td class="sticky-col" b-onzzx54ufq>5 Bars</td>
+                    <td title="all expected contracts have every bar of the window" data-coverage="Full" b-onzzx54ufq>10/10 – FULL</td><td class="adaptive-signed val-pos" data-sign="pos">1.40 (0.70)</td><td class="adaptive-signed val-pos" data-sign="pos">0.68 (0.34)</td><td data-sign="zero">0 (0.00)</td><td data-sign="zero">0 (0.00)</td><td data-sign="zero">-0 (-0.00)</td><td data-sign="zero">0.00 (0.00)</td><td data-sign="zero">0 (0.00)</td><td data-col="iv-chg-dir" data-sign="zero" data-coverage="Full" title="end of bar 115 → end of bar 120 · average CE change 0.00% (5/5) · average PE change 0.00% (5/5)">0.00 pp</td><td data-col="delta-chg-dir" data-sign="zero" data-coverage="Full" title="end of bar 115 → end of bar 120 · average CE change 0.00% (5/5) · average PE change 0.00% (5/5)">0.00 pp</td><td data-col="vega-chg-dir" data-sign="zero" data-coverage="Full" title="end of bar 115 → end of bar 120 · average CE change 0.00% (5/5) · average PE change 0.00% (5/5)">0.00 pp</td><td data-sign="zero">0.0 (0.00)</td><td data-col="depth-l5-dir" title="unavailable: Top-5 depth was not loaded">—</td>
+                    <td data-col="ofi5-dir" title="unavailable: Top-5 depth was not loaded">—</td><td data-col="microdev5-dir" title="unavailable: Top-5 depth was not loaded">—</td></tr><tr data-window="10 Bars" b-onzzx54ufq><td class="sticky-col" b-onzzx54ufq>10 Bars</td>
+                    <td title="all expected contracts have every bar of the window" data-coverage="Full" b-onzzx54ufq>10/10 – FULL</td><td class="adaptive-signed val-pos" data-sign="pos">1.40 (0.70)</td><td class="adaptive-signed val-pos" data-sign="pos">0.28 (0.14)</td><td data-sign="zero">0 (0.00)</td><td data-sign="zero">0 (0.00)</td><td data-sign="zero">-0 (-0.00)</td><td data-sign="zero">0.00 (0.00)</td><td data-sign="zero">0 (0.00)</td><td data-col="iv-chg-dir" data-sign="zero" data-coverage="Full" title="end of bar 110 → end of bar 120 · average CE change 0.00% (5/5) · average PE change 0.00% (5/5)">0.00 pp</td><td data-col="delta-chg-dir" data-sign="zero" data-coverage="Full" title="end of bar 110 → end of bar 120 · average CE change 0.00% (5/5) · average PE change 0.00% (5/5)">0.00 pp</td><td data-col="vega-chg-dir" data-sign="zero" data-coverage="Full" title="end of bar 110 → end of bar 120 · average CE change 0.00% (5/5) · average PE change 0.00% (5/5)">0.00 pp</td><td data-sign="zero">0.0 (0.00)</td><td data-col="depth-l5-dir" title="unavailable: Top-5 depth was not loaded">—</td>
+                    <td data-col="ofi5-dir" title="unavailable: Top-5 depth was not loaded">—</td><td data-col="microdev5-dir" title="unavailable: Top-5 depth was not loaded">—</td></tr><tr data-window="50 Bars" b-onzzx54ufq><td class="sticky-col" b-onzzx54ufq>50 Bars</td>
+                    <td title="all expected contracts have every bar of the window" data-coverage="Full" b-onzzx54ufq>10/10 – FULL</td><td class="adaptive-signed val-pos" data-sign="pos">1.40 (0.70)</td><td class="adaptive-signed val-pos" data-sign="pos">0.14 (0.07)</td><td data-sign="zero">0 (0.00)</td><td data-sign="zero">0 (0.00)</td><td data-sign="zero">-0 (-0.00)</td><td data-sign="zero">0.00 (0.00)</td><td data-sign="zero">0 (0.00)</td><td data-col="iv-chg-dir" data-sign="zero" data-coverage="Full" title="end of bar 70 → end of bar 120 · average CE change 0.00% (5/5) · average PE change 0.00% (5/5)">0.00 pp</td><td data-col="delta-chg-dir" data-sign="zero" data-coverage="Full" title="end of bar 70 → end of bar 120 · average CE change 0.00% (5/5) · average PE change 0.00% (5/5)">0.00 pp</td><td data-col="vega-chg-dir" data-sign="zero" data-coverage="Full" title="end of bar 70 → end of bar 120 · average CE change 0.00% (5/5) · average PE change 0.00% (5/5)">0.00 pp</td><td data-sign="zero">0.0 (0.00)</td><td data-col="depth-l5-dir" title="unavailable: Top-5 depth was not loaded">—</td>
+                    <td data-col="ofi5-dir" title="unavailable: Top-5 depth was not loaded">—</td><td data-col="microdev5-dir" title="unavailable: Top-5 depth was not loaded">—</td></tr><tr data-window="100 Bars" b-onzzx54ufq><td class="sticky-col" b-onzzx54ufq>100 Bars</td>
+                    <td title="all expected contracts have every bar of the window" data-coverage="Full" b-onzzx54ufq>10/10 – FULL</td><td class="adaptive-signed val-pos" data-sign="pos">1.40 (0.70)</td><td class="adaptive-signed val-pos" data-sign="pos">0.06 (0.03)</td><td data-sign="zero">0 (0.00)</td><td data-sign="zero">0 (0.00)</td><td data-sign="zero">-0 (-0.00)</td><td data-sign="zero">0.00 (0.00)</td><td data-sign="zero">0 (0.00)</td><td data-col="iv-chg-dir" data-sign="zero" data-coverage="Full" title="end of bar 20 → end of bar 120 · average CE change 0.00% (5/5) · average PE change 0.00% (5/5)">0.00 pp</td><td data-col="delta-chg-dir" data-sign="zero" data-coverage="Full" title="end of bar 20 → end of bar 120 · average CE change 0.00% (5/5) · average PE change 0.00% (5/5)">0.00 pp</td><td data-col="vega-chg-dir" data-sign="zero" data-coverage="Full" title="end of bar 20 → end of bar 120 · average CE change 0.00% (5/5) · average PE change 0.00% (5/5)">0.00 pp</td><td data-sign="zero">0.0 (0.00)</td><td data-col="depth-l5-dir" title="unavailable: Top-5 depth was not loaded">—</td>
+                    <td data-col="ofi5-dir" title="unavailable: Top-5 depth was not loaded">—</td><td data-col="microdev5-dir" title="unavailable: Top-5 depth was not loaded">—</td></tr><tr data-window="Day" b-onzzx54ufq><td class="sticky-col" b-onzzx54ufq>Day</td>
+                    <td title="all expected contracts have every bar of the window" data-coverage="Full" b-onzzx54ufq>10/10 – FULL</td><td class="adaptive-signed val-pos" data-sign="pos">1.40 (0.70)</td><td class="adaptive-signed val-pos" data-sign="pos">0.04 (0.02)</td><td data-sign="zero">0 (0.00)</td><td data-sign="zero">0 (0.00)</td><td data-sign="zero">-0 (-0.00)</td><td data-sign="zero">0.00 (0.00)</td><td data-sign="zero">0 (0.00)</td><td data-col="iv-chg-dir" data-sign="zero" data-coverage="Full" title="each contract's first valid observation of the session → end of bar 120 · average CE change +4.17% (5/5) · average PE change +4.17% (5/5) · baselines: CE 25900 [CE25900] start of bar 1; CE 25950 [CE25950] start of bar 1; CE 26000 [CE26000] start of bar 1; CE 26050 [CE26050] start of bar 1; CE 26100 [CE26100] start of bar 1; PE 25900 [PE25900] start of bar 1; PE 25950 [PE25950] start of bar 1; PE 26000 [PE26000] start of bar 1; PE 26050 [PE26050] start of bar 1; PE 26100 [PE26100] start of bar 1">0.00 pp</td><td data-col="delta-chg-dir" data-sign="zero" data-coverage="Full" title="each contract's first valid observation of the session → end of bar 120 · average CE change +7.14% (5/5) · average PE change +7.14% (5/5) · baselines: CE 25900 [CE25900] start of bar 1; CE 25950 [CE25950] start of bar 1; CE 26000 [CE26000] start of bar 1; CE 26050 [CE26050] start of bar 1; CE 26100 [CE26100] start of bar 1; PE 25900 [PE25900] start of bar 1; PE 25950 [PE25950] start of bar 1; PE 26000 [PE26000] start of bar 1; PE 26050 [PE26050] start of bar 1; PE 26100 [PE26100] start of bar 1">0.00 pp</td><td data-col="vega-chg-dir" data-sign="zero" data-coverage="Full" title="each contract's first valid observation of the session → end of bar 120 · average CE change +10.00% (5/5) · average PE change +10.00% (5/5) · baselines: CE 25900 [CE25900] start of bar 1; CE 25950 [CE25950] start of bar 1; CE 26000 [CE26000] start of bar 1; CE 26050 [CE26050] start of bar 1; CE 26100 [CE26100] start of bar 1; PE 25900 [PE25900] start of bar 1; PE 25950 [PE25950] start of bar 1; PE 26000 [PE26000] start of bar 1; PE 26050 [PE26050] start of bar 1; PE 26100 [PE26100] start of bar 1">0.00 pp</td><td data-sign="zero">0.0 (0.00)</td><td data-col="depth-l5-dir" title="unavailable: Top-5 depth was not loaded">—</td>
+                    <td data-col="ofi5-dir" title="unavailable: Top-5 depth was not loaded">—</td><td data-col="microdev5-dir" title="unavailable: Top-5 depth was not loaded">—</td></tr></tbody></table></div>
+
+    </div></div></section></main>

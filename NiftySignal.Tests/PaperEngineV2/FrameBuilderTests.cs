@@ -85,6 +85,32 @@ public class FrameBuilderTests
         foreach (var id in new[] { "fut.depth_imb_l5:raw", "fut.depth_imb_l5_inv:raw", "fut.ofi5:raw" }) Assert.False(none.TryRead(MetricRegistry.Get(id).Handle, SummaryWindowId.W5, out _), id);
     }
 
+    /// <summary>The futures Top-5 rows of bars [1, bar] except <paramref name="missing"/> (a sidecar that was not persisted yet): the previous bars carry a strongly bullish +0.9 imbalance.</summary>
+    static MarketStateFrame BuildWithDepthMissing(int missing, double bid, double ask)
+    {
+        const int bar = 130;
+        var s = Summary(bar);
+        var rows = Enumerable.Range(1, bar).Where(i => i != missing).ToDictionary(i => i, i => new DepthBar(i, bid, ask, 3, null, null, 0, 10, 100));
+        return new MarketStateFrameBuilder().Build(Bar(1, bar), s.Basket, s.Futures, s.Grids, s.Vix, s.Quotes, null, DepthSummaryCalculator.Futures(rows, bar), null);
+    }
+
+    [Fact]
+    public void DepthInputs_ACompletedBarWhoseSidecarIsNotPersistedYet_NeverLetsThePreviousBarsVote_AndRecoversWhenTheRowArrives()
+    {
+        var late = BuildWithDepthMissing(130, 950, 50);                              // bar 130's sidecar is absent; bars 126-129 (and 1-125) are strongly bullish (+0.9)
+        foreach (var w in new[] { SummaryWindowId.W5, SummaryWindowId.W10, SummaryWindowId.W50, SummaryWindowId.W100 })
+            foreach (var id in new[] { "fut.depth_imb_l5:raw", "fut.depth_imb_l5:pct", "fut.depth_imb_l5_inv:raw", "fut.depth_imb_l5_inv:pct", "fut.ofi5:raw" })
+                Assert.False(late.TryRead(MetricRegistry.Get(id).Handle, w, out _), $"{id} {w}: the window covers fewer bars than the approved window");
+
+        var arrived = BuildWithDepthMissing(-1, 950, 50);                            // the authoritative sidecar arrives: the same frame now has the values
+        Assert.Equal(0.9, Read(arrived, "fut.depth_imb_l5:raw", SummaryWindowId.W5), 12);
+        Assert.Equal(-0.9, Read(arrived, "fut.depth_imb_l5_inv:raw", SummaryWindowId.W5), 12);
+
+        var holeInTheMiddle = BuildWithDepthMissing(127, 950, 50);                   // an older bar missing: the 5- and 10-bar windows contain it, the 50/100 windows too: all Unknown
+        Assert.False(holeInTheMiddle.TryRead(MetricRegistry.Get("fut.depth_imb_l5_inv:raw").Handle, SummaryWindowId.W5, out _));
+        Assert.False(holeInTheMiddle.TryRead(MetricRegistry.Get("fut.depth_imb_l5_inv:raw").Handle, SummaryWindowId.W100, out _));
+    }
+
     [Fact]
     public void InsufficientHistory_LeavesWholeWindowsUnknown_NotZero()
     {

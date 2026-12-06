@@ -90,7 +90,7 @@ public class ObserverFreshnessCoordinatorTests
             new(FrameFixtures.H("opt.total.coverage_full"), SummaryWindowId.W10, 1),
             new(FrameFixtures.H("opt.total.activity.dir:raw"), SummaryWindowId.W10, direction * 10),
         };
-        foreach (var name in new[] { "price", "enriched", "oi", "microdev_inv", "ofi", "activity" })
+        foreach (var name in new[] { "oi", "microdev_inv", "ofi", "activity" })
             metrics.Add(new(FrameFixtures.H($"opt.total.{name}.dir:raw"), SummaryWindowId.W5, direction * 10));
         // the redesigned TOTAL_VOTE_5_OF_6 (Improvement Plan Item 3): dual-window families also read the 10-bar direction; Delta Chg% and OFI5 are voting families
         foreach (var name in new[] { "price", "enriched", "delta", "ofi5" })

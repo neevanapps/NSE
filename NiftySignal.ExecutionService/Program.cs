@@ -14,6 +14,23 @@ Log.Logger = new LoggerConfiguration().MinimumLevel.Information().WriteTo.Consol
     .WriteTo.File("logs/niftysignal-execution-startup-.log", rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30)
     .CreateBootstrapLogger();
 
+// read-only report: --export-avg5-pairs <from yyyy-MM-dd IST> <to yyyy-MM-dd IST, exclusive> <output.csv>; reads the ledger, writes only the CSV, starts no service
+if (args is ["--export-avg5-pairs", var fromText, var toText, var csvPath])
+{
+    var cfg = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json", optional: false).AddJsonFile("appsettings.Local.json", optional: true).Build();
+    var ist = TimeSpan.FromHours(5.5);
+    var from = new DateTimeOffset(DateTime.ParseExact(fromText, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), ist);
+    var to = new DateTimeOffset(DateTime.ParseExact(toText, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), ist);
+    var setup = ExecutionSetup.Load(ExecutionServiceOptions.Bind(cfg), AppContext.BaseDirectory);
+    var originals = setup.Strategies.Select(s => s.Config.Avg5Parent).Where(p => p is not null).Select(p => p!).Distinct();
+    var ledger = cfg.GetConnectionString("TradingPaperLive") ?? throw new InvalidOperationException("ConnectionStrings:TradingPaperLive is not set.");
+    await using var db = Npgsql.NpgsqlDataSource.Create(new Npgsql.NpgsqlConnectionStringBuilder(ledger) { Timeout = 5, CommandTimeout = 30 }.ConnectionString);
+    var rows = await NiftySignal.PaperEngineV2.Data.Avg5PairingReport.ReadAsync(new NiftySignal.PaperEngineV2.Data.PostgresEventStore(db), from, to, originals, CancellationToken.None);
+    await File.WriteAllTextAsync(csvPath, NiftySignal.PaperEngineV2.Data.Avg5PairingReport.ToCsv(rows));
+    Console.WriteLine($"{rows.Count} original trade(s): {rows.Count(r => r.Status.StartsWith("Paired"))} paired, {rows.Count(r => r.Status == "UnmatchedOriginal")} unmatched -> {csvPath}");
+    return;
+}
+
 try
 {
     // the post-deploy verification looks for this line: it proves which source revision the running process was built from

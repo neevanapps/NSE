@@ -4,6 +4,7 @@
        V2 side (own tasks): frame assembly from the persisted sidecars, bounded handoff, durable journal, engine, ledger, alert outbox. Paper / shadow only: no broker, ingestion or order reference. -->
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <InternalsVisibleTo Include="NiftySignal.Tests" />
   </ItemGroup>
 
   <ItemGroup>

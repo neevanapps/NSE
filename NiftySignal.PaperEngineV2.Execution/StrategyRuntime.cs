@@ -30,6 +30,7 @@ public sealed class StrategyRuntime
         // LtpBelowCapturedAverage only (all null otherwise): the contract selected at the signal, its average captured then, and the end of the intent's validity
         public BasketSlot? Slot; public double? CapturedAverage; public int CapturedBarSeq; public DateTimeOffset? ValidUntil;
         public readonly HashSet<RejectionReason> Reported = [];
+        public bool ActivityPassedReported;
         // AVG5 bound to an original trade (Item 2): the position id of the original's trade this intent belongs to; such an intent has no validity timeout and lives while that trade is active
         public string? ParentTradeId;
     }
@@ -387,6 +388,7 @@ public sealed class StrategyRuntime
         if (_riskBreached) { Reject(input, output, right, null, RejectionReason.RiskBreach, "daily loss limit breached"); return false; }
         if (_fillsToday >= _config.Risk.MaxDailyTrades) { Reject(input, output, right, null, RejectionReason.RiskBreach, "max daily trades reached"); return false; }
         if (_activityBlock is { } quiet) { Reject(input, output, right, null, RejectionReason.ActivityFilter, quiet); return false; }
+        if (_options.Activity.Enabled) output.Add(new ActivityFilterPassed($"{_prefix}:{input.SessionId}:{_barSeq}:{right}:actpass", StrategyId, _config.Identity.Hash, _barSeq, input.Now, right, "signal", ActivityStatus ?? "activity filter evaluated"));
         return true;
     }
 
@@ -570,7 +572,19 @@ public sealed class StrategyRuntime
     {
         if (input.Parent?.ActiveTradeId != w.ParentTradeId) { WaitReason = "the original trade is no longer active"; return; }
         if (_config.Filters.MinCompletedBars is { } minBars && (_verifiedBars < minBars || _barSeq < minBars)) { WaitReason = $"warm-up: {_verifiedBars} verified bar(s) of the {minBars} required"; return; }
-        if (_activityBlock is { } quiet) { WaitReason = $"entries blocked by the futures Activity/s filter ({quiet})"; return; }
+        if (_activityBlock is { } quiet)
+        {
+            WaitReason = $"entries blocked by the futures Activity/s filter ({quiet})";
+            if (w.Reported.Add(RejectionReason.ActivityFilter)) Reject(input, output, w.Right, w.Id, RejectionReason.ActivityFilter, quiet);       // once per intent, not per cycle: the intent keeps waiting
+            return;
+        }
+
+        if (_options.Activity.Enabled && w.ActivityPassedReported is false)
+        {
+            w.ActivityPassedReported = true;
+            output.Add(new ActivityFilterPassed($"{w.Id}:actpass", StrategyId, _config.Identity.Hash, _barSeq, input.Now, w.Right, "avg5-parent", ActivityStatus ?? "activity filter evaluated"));
+        }
+
         var selection = Select(w.Right, input, w.RetryAfter);
         if (selection.Best is not { } pick) { WaitReason = $"no executable contract yet ({selection.Reason}: {selection.Why})"; return; }
         if (!Avg5ParentCondition(pick.Quote.Token, input, out var compared, out var average, out var kind))

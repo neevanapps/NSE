@@ -390,13 +390,13 @@ public class ExecutionServicePostgresTests
             return new Rig { Db = db };
         }
 
-        public (ExecutionCoordinator Coordinator, ServiceAlerts Alerts) New(Func<CancellationToken, Task>? beforeCommit = null, IReadOnlyList<CompiledStrategy>? strategies = null, int? journalBatch = null)
+        public (ExecutionCoordinator Coordinator, ServiceAlerts Alerts) New(Func<CancellationToken, Task>? beforeCommit = null, IReadOnlyList<CompiledStrategy>? strategies = null, int? journalBatch = null, Microsoft.Extensions.Logging.ILogger? log = null)
         {
             var lots = new SessionLotSizes();
             var execution = new ExecutionOptions(new TimeOnly(15, 25), [ExecFixtures.Schedule(), ExecFixtures.OldSchedule()], lots);
             var alerts = new ServiceAlerts(Telegram, Clock, TimeSpan.FromMinutes(15));
             var coordinator = new ExecutionCoordinator(new ExecutionServiceOptions { LiveMarksEnabled = false, JournalReplayBatchSize = journalBatch ?? new ExecutionServiceOptions().JournalReplayBatchSize }, Db, Feed,
-                strategies ?? [ExecFixtures.Strat()], execution, lots, alerts, Clock, beforeCommit: beforeCommit);
+                strategies ?? [ExecFixtures.Strat()], execution, lots, alerts, Clock, log, beforeCommit: beforeCommit);
             _coordinators.Add(coordinator);
             return (coordinator, alerts);
         }
