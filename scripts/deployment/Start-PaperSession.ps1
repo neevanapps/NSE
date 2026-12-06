@@ -458,7 +458,7 @@ function Invoke-PaperStart {
                 if (-not $waitingFor.Count -or $CheckOnly) {
                     if (-not (TokenSaved)) {
                         $waitingFor += "today's FlatTrade login"
-                        if ((Now) -ge (At '08:45')) { Notify 'login' 'waiting for your FlatTrade login on the Dashboard (trading VM off, no other login).' $RepeatWarningMinutes }
+                        if ((Now) -ge (At '08:45')) { Notify 'login' 'waiting for your FlatTrade login on the Dashboard (no other FlatTrade login on any device).' $RepeatWarningMinutes }
                     }
                     if ($waitingFor.Count -eq 0 -or $CheckOnly) {
                         $waitingFor += @(PlatformChecks)

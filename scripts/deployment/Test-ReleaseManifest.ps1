@@ -16,7 +16,7 @@ function Fresh {
     $script:strategyDir = "$app\Execution\paper-engine-v2-strategies\execution-service"
     New-Item -ItemType Directory -Force $strategyDir, $ReleaseDir | Out-Null
     Copy-Item "$StrategySource\*.json" $strategyDir
-    Set-Content "$ReleaseDir\package.sha256.csv" "File,Hash`nExecution\x.dll,AA"
+    Set-Content "$ReleaseDir\package.sha256.csv" "`"Hash`",`"File`"`n`"AA`",`"Execution\x.dll`""
     & (Join-Path $PSScriptRoot 'New-ReleaseManifest.ps1') -PackageDir $ReleaseDir -Commit ('a' * 40) -Release test -StrategyRelativeDir '..\app\Execution\paper-engine-v2-strategies\execution-service' | Out-Null
     $script:ReleaseManifestHash = (Get-FileHash "$ReleaseDir\release-manifest.json").Hash
     $script:manifest = $null; $script:expected = @(); $script:expectedVersions = @()
@@ -67,6 +67,16 @@ try {
     Case 'order-routing assembly in the Execution folder' { Set-Content "$app\Execution\NiftySignal.FlatTrade.dll" 'x' } 'order-routing assembly'
     Case 'live-routing setting in the Execution local settings' { Set-Content "$app\Execution\appsettings.Local.json" '{ "Execution": { "Enabled": true, "LiveOrders": true } }' } "forbidden live-routing setting 'LiveOrders'"
     Case 'ordinary Execution local settings are accepted' { Set-Content "$app\Execution\appsettings.Local.json" '{ "Execution": { "Enabled": true } }' } $null
+
+    # a package list that names the manifest or a startup script would make the pin circular: the generator must refuse it
+    foreach ($circular in 'release-manifest.json', 'Scripts\Start-PaperSession.ps1') {
+        $total++
+        Fresh
+        Add-Content "$ReleaseDir\package.sha256.csv" "`"BB`",`"$circular`""
+        $refused = $false
+        try { & (Join-Path $PSScriptRoot 'New-ReleaseManifest.ps1') -PackageDir $ReleaseDir -Commit ('a' * 40) -Release test -StrategyRelativeDir '..\app\Execution\paper-engine-v2-strategies\execution-service' } catch { $refused = $_.Exception.Message -match 'circular' }
+        if ($refused) { Write-Host "PASS  generator refuses a package list that names $circular" -ForegroundColor Green } else { $failed++; Write-Host "FAIL  generator accepted a package list that names $circular" -ForegroundColor Red }
+    }
 
     # the running service's loaded strategies (log line id@version) must equal the manifest
     function CurrentLines { param($s, $p) $script:lines }

@@ -1,12 +1,14 @@
 # NSE release preparation report (Monday 7 December 2026 Shadow/Paper)
 
-Branch `feature/nse-improvement-plan-20261205`; baseline `d035940` (deployed), `f0cfe5a` (integration), closure `e06914e`. Local commits only: nothing merged, pushed or deployed; VM untouched; no live orders; no production database touched.
+> **Correction 2026-12-06:** production is the owner's Windows desktop (`D:NiftySignal`), not a VM. Every deployment instruction in this report is superseded by `NSE_Improvement_Plan_20261205_DEPLOYMENT_CHECKLIST.md` (desktop procedure). `Set-ExecutionLaunchSchedule.ps1` was removed; the existing `NiftySignal Paper Start` task remains the only launcher and no 09:25 scheduler is created (checklist section 7). The pin in `Start-PaperSession.ps1` and the manifest sit outside the hashed package, so there is no circular hash.
+
+Branch `feature/nse-improvement-plan-20261205`; baseline `d035940` (deployed), `f0cfe5a` (integration), closure `e06914e`. Local commits only: nothing merged, pushed or deployed; production untouched; no live orders; no production database touched.
 
 ## Changes since the closure
 - Owner decision applied: all eleven strategy files carry `maxDailyTrades` 20 / `maxDailyLoss` 10000 (2 lots, capital 50000 unchanged; no version bump).
 - `scripts/deployment/Start-PaperSession.ps1`: manifest-driven (details in the checklist section 0.2); `New-ReleaseManifest.ps1`, `Test-ReleaseManifest.ps1`, `Test-PaperStart.ps1`, `Set-PaperExecution.ps1` copied into the repository; `Set-ExecutionLaunchSchedule.ps1` now reports the existing paper-start task. **None of the PowerShell scripts could be executed in the development session (execution blocked); they are unrun.**
 - Read-only CLI `NiftySignal.ExecutionService --list-strategies` (identity, version, enabled, config hash, quantity, capital, risk, AVG5 parent).
-- Docs: `NSE_Release_Strategy_Reconciliation_20261207.md` (per-strategy comparison, read-only VM commands, procedure), updated deployment checklist.
+- Docs: `NSE_Release_Strategy_Reconciliation_20261207.md` (per-strategy comparison, read-only desktop commands, procedure), updated deployment checklist.
 
 ## Final regression
 Tested revision `466c7cb` (full run, scratch PostgreSQL 18 on 127.0.0.1:55434, `PGPASSFILE` pointing at a non-existent file): **3,956 tests: 3,948 passed, 3 failed, 5 skipped.**
@@ -27,7 +29,7 @@ Tested revision `466c7cb` (full run, scratch PostgreSQL 18 on 127.0.0.1:55434, `
 
 ## Owner decisions / actions required
 1. Run `Test-ReleaseManifest.ps1` and `Test-PaperStart.ps1`, and the scheduler dry run, on a machine where PowerShell may run; send me any failure.
-2. Run the read-only VM export and reconcile per the reconciliation document; decide any same-version config-hash difference (accept or bump version).
+2. Run the read-only desktop export and reconcile per the reconciliation document; decide any same-version config-hash difference (accept or bump version).
 3. Package the release, generate the manifest, pin its hash, install the startup script.
 4. Confirm the first-session approach for Market State (disabled unless enabled at a session boundary) and the 09:25 task (apply only after the dry-run review).
 

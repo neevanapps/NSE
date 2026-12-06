@@ -14,6 +14,7 @@ param(
     [Parameter(Mandatory)][string]$PackageDir,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Commit,
     [Parameter(Mandatory)][string]$Release,
+    [ValidatePattern('^[0-9a-f]{40}$')][string]$ExecutionCommit,   # only for a mixed release (Execution built from another commit than the platform); default: same as -Commit
     [string]$StrategyRelativeDir = 'Execution\paper-engine-v2-strategies\execution-service',
     [string]$OutFile
 )
@@ -22,6 +23,10 @@ $list = Join-Path $PackageDir 'package.sha256.csv'
 if (-not (Test-Path -LiteralPath $list)) { throw "package.sha256.csv not found in $PackageDir" }
 $dir = Join-Path $PackageDir $StrategyRelativeDir
 if (-not (Test-Path -LiteralPath $dir)) { throw "strategy folder not found: $dir" }
+# Non-circular by construction: the manifest and the startup scripts are NOT part of the hashed package. The manifest is pinned inside Start-PaperSession.ps1, so neither may be listed.
+$listed = @(Import-Csv $list | Where-Object { $_.File -match 'release-manifest\.json$|(^|\)(Start-PaperSession|Set-PaperExecution|New-ReleaseManifest)\.ps1$' })
+if ($listed.Count) { throw "package.sha256.csv lists '$($listed[0].File)': the manifest and the startup scripts must stay outside the hashed package (circular hash)" }
+if (-not $ExecutionCommit) { $ExecutionCommit = $Commit }
 $strategies = foreach ($f in Get-ChildItem -LiteralPath $dir -Filter '*.json' -File | Sort-Object Name) {
     $s = Get-Content -Raw -LiteralPath $f.FullName | ConvertFrom-Json
     [ordered]@{
@@ -31,7 +36,7 @@ $strategies = foreach ($f in Get-ChildItem -LiteralPath $dir -Filter '*.json' -F
     }
 }
 $manifest = [ordered]@{
-    schemaVersion = 1; release = $Release; platformCommit = $Commit; executionCommit = $Commit
+    schemaVersion = 1; release = $Release; platformCommit = $Commit; executionCommit = $ExecutionCommit
     packageListHash = (Get-FileHash -LiteralPath $list).Hash
     paperOnly = $true
     forbiddenSettingKeys = @('LiveOrders', 'LiveTrading', 'BrokerOrders', 'PlaceOrders', 'RealOrders')
