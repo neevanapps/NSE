@@ -16,7 +16,7 @@ $startTree.FindAll({ $args[0] -is [System.Management.Automation.Language.Functio
     ForEach-Object { . ([scriptblock]::Create(("`n" * ($_.Extent.StartLineNumber - 1)) + $_.Extent.Text)) }
 
 $app = 'Z:\does-not-exist'; $mutexName = 'Local\NiftySignalPaperStartTest'
-$ExecutionCommit = 'f7a6956f7c67e3cb4e13c3f592a41c06cfc1c37c'; $RepeatWarningMinutes = 30; $CheckOnly = $false
+$ExecutionCommit = 'f7a6956f7c67e3cb4e13c3f592a41c06cfc1c37c'; $RepeatWarningMinutes = 30; $CheckOnly = $false; $ActivateFrom = '09:25'
 $expected = @('A', 'B', 'C', 'D', 'E', 'F')
 
 # fakes
@@ -44,10 +44,10 @@ $failed = 0; $total = 0
 function SentOnce([string] $pattern) { @($script:sent | Where-Object { $_ -match $pattern }).Count -eq 1 }
 function Scenario([string] $title, [hashtable] $set, [scriptblock] $verify) {
     $script:total++; $script:said = New-Object System.Collections.Generic.List[string]
-    $script:clock = [datetime]'2026-12-02 08:00'; $script:tokenAt = [datetime]'2026-12-02 08:20'; $script:readyAt = [datetime]'2026-12-02 09:30'
+    $script:clock = [datetime]'2026-12-02 08:00'; $script:tokenAt = [datetime]'2026-12-02 08:20'; $script:readyAt = [datetime]'2026-12-02 08:30'
     $script:enabled = $false; $script:running = $false; $script:egressBad = $false; $script:configProblem = $null; $script:open = @()
     $script:activations = 0; $script:activatedAt = $null; $script:sent = New-Object System.Collections.Generic.List[string]
-    $script:LatestActivation = '14:30'
+    $script:LatestActivation = '14:30'; $script:ActivateFrom = '09:25'
     $summary.Clear(); $notified.Clear(); $serviceStarts.Clear()
     foreach ($k in $set.Keys) { Set-Variable -Scope Script -Name $k -Value $set[$k] }
     $code = $null; $ok = $false; $crash = $null
@@ -64,8 +64,14 @@ function Scenario([string] $title, [hashtable] $set, [scriptblock] $verify) {
 }
 $summary = [ordered]@{}; $notified = @{}; $serviceStarts = @{}
 
-Scenario 'successful start activates once from 09:30 and notifies' @{} {
-    param($c) $c -eq 0 -and $activations -eq 1 -and $activatedAt -ge [datetime]'2026-12-02 09:30' -and $activatedAt -lt [datetime]'2026-12-02 09:31' -and (SentOnce 'Paper trading ACTIVATED') -and -not ($sent -match 'MANUAL') }
+Scenario 'ready early: nothing before 09:25, then the service starts once at 09:25 and notifies' @{} {
+    param($c) $c -eq 0 -and $activations -eq 1 -and $activatedAt -ge [datetime]'2026-12-02 09:25' -and $activatedAt -lt [datetime]'2026-12-02 09:26' -and (SentOnce 'Paper trading ACTIVATED') -and -not ($sent -match 'MANUAL') }
+Scenario 'readiness reached at 09:27: starts at once, not later and never before 09:25' @{ readyAt = [datetime]'2026-12-02 09:27' } {
+    param($c) $c -eq 0 -and $activations -eq 1 -and $activatedAt -ge [datetime]'2026-12-02 09:27' -and $activatedAt -lt [datetime]'2026-12-02 09:28' -and (SentOnce 'Paper trading ACTIVATED') }
+Scenario 'ActivateFrom before 09:25 is refused (no earlier start)' @{ ActivateFrom = '09:20' } {
+    param($c) $c -eq 1 -and $activations -eq 0 -and $sent.Count -eq 1 -and (SentOnce 'stopped: ActivateFrom must be between 09:25 and 09:30') }
+Scenario 'ActivateFrom at or after 09:30 is refused (09:25 start is the approved one)' @{ ActivateFrom = '09:30' } {
+    param($c) $c -eq 1 -and $activations -eq 0 -and $sent.Count -eq 1 -and (SentOnce 'stopped: ActivateFrom must be between 09:25 and 09:30') }
 Scenario 'temporary readiness failure recovers; warnings rate limited' @{ readyAt = [datetime]'2026-12-02 10:50' } {
     param($c) $c -eq 0 -and $activations -eq 1 -and $activatedAt -ge [datetime]'2026-12-02 10:50' -and @($sent -match 'DELAYED.*only 12 of 20 verified bars').Count -eq 3 -and (SentOnce 'Paper trading ACTIVATED') }
 Scenario 'late login is reminded, then activates' @{ tokenAt = [datetime]'2026-12-02 09:50' } {
@@ -86,8 +92,8 @@ Scenario 'already active session is left alone' @{ clock = [datetime]'2026-12-02
     param($c) $c -eq 0 -and $activations -eq 0 -and $sent.Count -eq 0 -and [bool]($said -match 'already running and healthy') }
 Scenario 'setting left on, service running: confirmed, not restarted' @{ enabled = $true; running = $true } {
     param($c) $c -eq 0 -and $activations -eq 0 -and (SentOnce 'already ACTIVE') -and -not ($sent -match 'MANUAL') }
-Scenario 'setting left on, service stopped, clean ledger: starts after readiness' @{ enabled = $true } {
-    param($c) $c -eq 0 -and $activations -eq 1 -and $activatedAt -ge [datetime]'2026-12-02 09:30' -and (SentOnce 'Paper trading ACTIVATED') -and -not ($sent -match 'MANUAL') }
+Scenario 'setting left on, service stopped, clean ledger: starts after readiness, from 09:25' @{ enabled = $true } {
+    param($c) $c -eq 0 -and $activations -eq 1 -and $activatedAt -ge [datetime]'2026-12-02 09:25' -and $activatedAt -lt [datetime]'2026-12-02 09:26' -and (SentOnce 'Paper trading ACTIVATED') -and -not ($sent -match 'MANUAL') }
 
 # duplicate invocation: another process holds the single-instance lock
 $mutexName = 'Local\NiftySignalPaperStartTestHeld'

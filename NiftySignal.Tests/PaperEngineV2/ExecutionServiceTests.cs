@@ -138,6 +138,7 @@ public class ExecutionServicePureTests
         Assert.Empty(o.Validate());
         Assert.Equal((new TimeOnly(15, 0), new TimeOnly(15, 8), new TimeOnly(15, 10), TimeSpan.FromSeconds(30), TimeSpan.Zero),
             (o.Times.EntryCutoff, o.Times.LiquidationStart, o.Times.LiquidationDeadline, o.ObserverHeartbeatStale, o.FlattenGrace));
+        Assert.Equal(new TimeOnly(9, 30), o.Times.EntryNotBefore);                          // the service may start at 09:25; no entry before 09:30 IST
         var setup = ExecutionSetup.Load(o, TradingModelTests.RepoRoot());
         Assert.Equal(["FUT_DEPTH_L5_5_10", "FUT_DEPTH_L5_5_10_AVG5", "FUT_OPT_VOTE_7_OF_9", "FUT_OPT_VOTE_7_OF_9_AVG5", "PRICE_FLOW_DELTA_5_10", "PRICE_FLOW_DELTA_5_10_AVG5", "TOTAL_ACTIVITY_5_10", "TOTAL_ACTIVITY_5_10_AVG5", "TOTAL_VOTE_5_OF_6", "TOTAL_VOTE_5_OF_6_AVG5"],
             setup.Strategies.Select(s => s.Config.Identity.StrategyId).Order(StringComparer.Ordinal));
@@ -149,6 +150,7 @@ public class ExecutionServicePureTests
     {
         Assert.Throws<InvalidOperationException>(() => ExecutionSetup.Load(Shipped(("Execution:LiquidationDeadline", "15:11")), TradingModelTests.RepoRoot()));
         Assert.Throws<InvalidOperationException>(() => ExecutionSetup.Load(Shipped(("Execution:EntryCutoff", "15:05")), TradingModelTests.RepoRoot()));
+        Assert.Throws<InvalidOperationException>(() => ExecutionSetup.Load(Shipped(("Execution:EntryNotBefore", "15:00")), TradingModelTests.RepoRoot()));      // not before the cutoff
         Assert.Throws<InvalidOperationException>(() => ExecutionSetup.Load(Shipped(("Execution:UnresolvedAfter", "15:09")), TradingModelTests.RepoRoot()));
         Assert.Throws<FormatException>(() => Shipped(("Execution:ObserverHeartbeatStaleSeconds", "thirty")));
     }

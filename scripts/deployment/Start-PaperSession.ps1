@@ -1,6 +1,7 @@
 # Unattended morning PAPER session start. Run elevated, from the protected deployment folder.
 #   (no switch)    : checks, starts stopped services, waits for your FlatTrade login, waits for readiness, activates paper
-#                    Execution from 09:30 and before -LatestActivation, confirms it and reports by Telegram.
+#                    Execution from -ActivateFrom (09:25: the service starts then) and before -LatestActivation, confirms it and reports by Telegram.
+#                    No entry can be placed before 09:30 IST: Execution:EntryNotBefore (checked here, enforced by the engine) holds them back.
 #   -CheckOnly     : one read-only pass. Starts nothing, sends nothing, activates nothing.
 #   -TestTelegram  : sends one test message and exits.
 #   -CheckFlat     : read-only: shows whether the paper ledger holds an open position or pending entry, and exits.
@@ -14,6 +15,7 @@ param(
     [switch] $TestTelegram,
     [switch] $CheckFlat,
     [string] $LatestActivation = '14:30',
+    [string] $ActivateFrom = '09:25',      # earliest service start; entries are held back to 09:30 by Execution:EntryNotBefore, which is verified before every activation
     # The approved release: a folder holding package.sha256.csv and release-manifest.json (made by New-ReleaseManifest.ps1).
     # The manifest's own SHA-256 is the ONE approval pin kept here. 'UNSET' refuses to start: the owner sets it at release approval.
     [string] $ReleaseDir = 'D:\NiftySignal\deployment\release',
@@ -283,6 +285,18 @@ function DeployedBuildFailures {
     if ($checked -lt 600) { return "only $checked release files were compared" }
     if ($bad.Count) { "$($bad.Count) deployed file(s) differ from the approved release $($ExecutionCommit.Substring(0, 7)), first: $($bad[0])" }
 }
+# No entry before 09:30 IST whatever the strategy files allow (they open at 09:20): the engine setting must be present and not earlier than 09:30. Local settings override the shipped file.
+function EntryGateFailures {
+    $value = $null
+    foreach ($name in 'appsettings.json', 'appsettings.Local.json') {
+        $file = "$app\Execution\$name"
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        try { $j = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json } catch { return "Execution $name could not be read as JSON" }
+        if ($j.Execution -and $j.Execution.PSObject.Properties.Name -contains 'EntryNotBefore') { $value = [string]$j.Execution.EntryNotBefore }
+    }
+    if ($value -notmatch '^\d\d:\d\d(:\d\d)?$') { return "Execution:EntryNotBefore is not set ('$value'): entries would not be held back to 09:30" }
+    if ([timespan]$value -lt [timespan]'09:30') { return "Execution:EntryNotBefore is $value, earlier than 09:30" }
+}
 function ConfigurationFailures {
     $zone = (Get-TimeZone).Id
     if ($zone -ne 'India Standard Time') { "timezone is $zone" }
@@ -290,6 +304,7 @@ function ConfigurationFailures {
     if ($m.Count) { return $m }
     StrategyFailures
     PaperOnlyFailures
+    EntryGateFailures
     DeployedBuildFailures
 }
 function EnsureDatabase {
@@ -433,13 +448,14 @@ function Invoke-PaperStart {
     try {
         if ((Now).DayOfWeek -in 'Saturday', 'Sunday') { Say 'weekend: nothing to do'; return 0 }
         $deadline = At $LatestActivation
+        if ($ActivateFrom -notmatch '^\d\d:\d\d$' -or (At $ActivateFrom) -lt (At '09:25') -or (At $ActivateFrom) -ge (At '09:30')) { StopManual 'ActivateFrom must be between 09:25 and 09:30' }
         if ($deadline -le (At '09:30') -or $deadline -gt (At '15:00')) { StopManual 'LatestActivation must be after 09:30 and not after the 15:00 entry cutoff' }
         $bad = @(ConfigurationFailures)
         if ($bad.Count) { StopManual ($bad -join '; ') }
         EnsureDatabase
         # Execution already on and healthy today: report it, touch nothing
         # -CheckOnly carries on, so that the Observer and market data checks are also exercised during a live session
-        if (-not $CheckOnly -and (ExecutionEnabled) -and (ExecutionRunning) -and (Now) -ge (At '09:30') -and -not @(ExecutionFailures).Count) {
+        if (-not $CheckOnly -and (ExecutionEnabled) -and (ExecutionRunning) -and (Now) -ge (At $ActivateFrom) -and -not @(ExecutionFailures).Count) {
             Say 'Execution is already running and healthy with the expected configuration: session is active. Nothing changed.' 'Green'
             return 0
         }
@@ -483,7 +499,7 @@ function Invoke-PaperStart {
             }
 
             if (-not $waitingFor.Count) { $passes++ } else { $passes = 0 }
-            if ($passes -ge 3 -and (Now) -ge (At '09:30')) {
+            if ($passes -ge 3 -and (Now) -ge (At $ActivateFrom)) {
                 if ($live) {
                     $f = @(ExecutionFailures)
                     if (-not $f.Count) { ReportActive 'Session already ACTIVE, confirmed'; return 0 }

@@ -68,8 +68,26 @@ try {
     Case 'live-routing setting in the Execution local settings' { Set-Content "$app\Execution\appsettings.Local.json" '{ "Execution": { "Enabled": true, "LiveOrders": true } }' } "forbidden live-routing setting 'LiveOrders'"
     Case 'ordinary Execution local settings are accepted' { Set-Content "$app\Execution\appsettings.Local.json" '{ "Execution": { "Enabled": true } }' } $null
 
+    # no entry before 09:30 IST (the service starts at 09:25): Execution:EntryNotBefore must be shipped and not overridden to an earlier time
+    function Gate([string]$title, [string]$shipped, [string]$local, [string]$expectPattern) {
+        $script:total++
+        Fresh
+        if ($shipped) { Set-Content "$app\Execution\appsettings.json" $shipped }
+        if ($local) { Set-Content "$app\Execution\appsettings.Local.json" $local }
+        $found = @(EntryGateFailures | Where-Object { $_ })
+        $ok = if ($expectPattern) { [bool]($found -match $expectPattern) } else { $found.Count -eq 0 }
+        if ($ok) { Write-Host "PASS  $title" -ForegroundColor Green } else { $script:failed++; Write-Host "FAIL  $title -> $($found -join ' | ')" -ForegroundColor Red }
+    }
+    Gate 'entry gate 09:30 shipped: accepted' '{ "Execution": { "EntryNotBefore": "09:30" } }' '' $null
+    Gate 'entry gate 09:30:00 with seconds: accepted' '{ "Execution": { "EntryNotBefore": "09:30:00" } }' '' $null
+    Gate 'entry gate later local override (09:45): accepted' '{ "Execution": { "EntryNotBefore": "09:30" } }' '{ "Execution": { "EntryNotBefore": "09:45" } }' $null
+    Gate 'entry gate missing everywhere: refused' '{ "Execution": { "Enabled": false } }' '{ "Execution": { "Enabled": true } }' 'not set'
+    Gate 'entry gate files absent: refused' '' '' 'not set'
+    Gate 'entry gate shipped 09:30 but local override 09:20: refused' '{ "Execution": { "EntryNotBefore": "09:30" } }' '{ "Execution": { "EntryNotBefore": "09:20" } }' 'earlier than 09:30'
+    Gate 'entry gate malformed: refused' '{ "Execution": { "EntryNotBefore": "soon" } }' '' 'not set'
+
     # a package list that names the manifest or a startup script would make the pin circular: the generator must refuse it
-    foreach ($circular in 'release-manifest.json', 'Scripts\Start-PaperSession.ps1') {
+    foreach ($circular in 'release-manifest.json', 'Execution\release-manifest.json', 'Execution/release-manifest.json', 'Start-PaperSession.ps1', 'Scripts\Start-PaperSession.ps1', 'Scripts/deployment/Set-PaperExecution.ps1', 'a\b\New-ReleaseManifest.ps1') {
         $total++
         Fresh
         Add-Content "$ReleaseDir\package.sha256.csv" "`"BB`",`"$circular`""

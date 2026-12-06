@@ -17,7 +17,7 @@ if ($State -eq 'On') {
     if ($NonInteractivePaper) {
         $time = (Get-Date).TimeOfDay
         if ((Get-TimeZone).Id -ne 'India Standard Time' -or (Get-Date).DayOfWeek -in 'Saturday', 'Sunday' -or
-            $time -lt [timespan]'09:30' -or $time -ge [timespan]'15:00') { throw 'outside the automatic activation window (weekday, 09:30 to 15:00 IST): nothing changed' }
+            $time -lt [timespan]'09:25' -or $time -ge [timespan]'15:00') { throw 'outside the automatic activation window (weekday, 09:25 to 15:00 IST; entries are held to 09:30 by Execution:EntryNotBefore): nothing changed' }
         $current = [IO.File]::ReadAllText($file) | ConvertFrom-Json
         if ($current.Execution.Enabled -eq $true) {
             if ((Get-Service NiftySignalExecution).Status -eq 'Running') { Write-Host 'Execution is already on and running: nothing changed'; exit 0 }

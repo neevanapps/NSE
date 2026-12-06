@@ -106,7 +106,7 @@ public sealed record ExecutionServiceOptions
             StrategyDirectory = s["StrategyDirectory"],
             CostScheduleVersion = s["CostScheduleVersion"],
             BrokeragePerOrder = s["BrokeragePerOrder"] is { Length: > 0 } b ? decimal.Parse(b, CultureInfo.InvariantCulture) : null,
-            Times = new SessionTimes(Time("EntryCutoff", SessionTimes.Default.EntryCutoff), Time("LiquidationStart", SessionTimes.Default.LiquidationStart), Time("LiquidationDeadline", SessionTimes.Default.LiquidationDeadline)),
+            Times = new SessionTimes(Time("EntryCutoff", SessionTimes.Default.EntryCutoff), Time("LiquidationStart", SessionTimes.Default.LiquidationStart), Time("LiquidationDeadline", SessionTimes.Default.LiquidationDeadline)) { EntryNotBefore = s["EntryNotBefore"] is { Length: > 0 } nb ? TimeOnly.Parse(nb, CultureInfo.InvariantCulture) : null },
             UnresolvedAfter = Time("UnresolvedAfter", d.UnresolvedAfter),
             MaxProcessingLag = Seconds("MaxProcessingLagSeconds", d.MaxProcessingLag),
             ProtectiveProcessingLag = Seconds("ProtectiveProcessingLagSeconds", d.ProtectiveProcessingLag),

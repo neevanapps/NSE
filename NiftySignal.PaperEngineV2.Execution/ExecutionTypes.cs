@@ -37,12 +37,16 @@ public interface ILotSizeSource
 /// </summary>
 public sealed record SessionTimes(TimeOnly EntryCutoff, TimeOnly LiquidationStart, TimeOnly LiquidationDeadline)
 {
+    /// <summary>No new entry (and no entry intent matured into an order) before this IST time, whatever the strategy files allow; null = no extra gate. Exits and protection are never gated. Lets the service run from 09:25 with entries only from 09:30.</summary>
+    public TimeOnly? EntryNotBefore { get; init; }
+
     public static readonly SessionTimes Default = new(new(15, 0), new(15, 8), new(15, 10));
 
     public IReadOnlyList<string> Validate()
     {
         var errors = new List<string>();
         if (EntryCutoff > new TimeOnly(15, 0)) errors.Add("the entry cutoff cannot be later than 15:00 IST");
+        if (EntryNotBefore is { } nb && nb >= EntryCutoff) errors.Add("the earliest entry time must be before the entry cutoff");
         if (LiquidationStart < EntryCutoff) errors.Add("liquidation cannot start before the entry cutoff");
         if (LiquidationDeadline <= LiquidationStart) errors.Add("the liquidation deadline must be later than its start");
         if (LiquidationDeadline > new TimeOnly(15, 10)) errors.Add("the liquidation deadline cannot be later than 15:10 IST");

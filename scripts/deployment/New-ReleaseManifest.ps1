@@ -24,7 +24,7 @@ if (-not (Test-Path -LiteralPath $list)) { throw "package.sha256.csv not found i
 $dir = Join-Path $PackageDir $StrategyRelativeDir
 if (-not (Test-Path -LiteralPath $dir)) { throw "strategy folder not found: $dir" }
 # Non-circular by construction: the manifest and the startup scripts are NOT part of the hashed package. The manifest is pinned inside Start-PaperSession.ps1, so neither may be listed.
-$listed = @(Import-Csv $list | Where-Object { $_.File -match 'release-manifest\.json$|(^|\)(Start-PaperSession|Set-PaperExecution|New-ReleaseManifest)\.ps1$' })
+$listed = @(Import-Csv $list | Where-Object { $_.File -match '(^|[\\/])(release-manifest\.json|(Start-PaperSession|Set-PaperExecution|New-ReleaseManifest)\.ps1)$' })
 if ($listed.Count) { throw "package.sha256.csv lists '$($listed[0].File)': the manifest and the startup scripts must stay outside the hashed package (circular hash)" }
 if (-not $ExecutionCommit) { $ExecutionCommit = $Commit }
 $strategies = foreach ($f in Get-ChildItem -LiteralPath $dir -Filter '*.json' -File | Sort-Object Name) {

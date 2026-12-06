@@ -36,10 +36,11 @@ public class ShippedStrategyLifecycleTests
         MarketStateFrame? _previous;
 
         /// <summary>Twenty-five flat verified bars first: the shipped files require twenty completed bars.</summary>
-        public Session(string id)
+        public Session(string id, TimeOnly? entryNotBefore = null)
         {
             _captures = id == PriceFlowDeltaStrategyTests.Avg;
-            Engine = ExecFixtures.Engine([Shipped(id)]);
+            var options = entryNotBefore is null ? null : new ExecutionOptions(new TimeOnly(15, 35, 0), [ExecFixtures.Schedule(), ExecFixtures.OldSchedule()], new FixedLots(65), SessionTimes.Default with { EntryNotBefore = entryNotBefore });
+            Engine = ExecFixtures.Engine([Shipped(id)], options);
             for (var seq = 1; seq <= 25; seq++) Bar(seq, 0);
             Assert.Empty(Of<EntryIntentCreated>());
             Assert.Empty(Of<EntryOrderPlaced>());
@@ -116,6 +117,21 @@ public class ShippedStrategyLifecycleTests
         Assert.Equal((decimal)(price + 2) - 0.1m, partial.FillPrice, 6);                    // bid less the shipped slippage
         Assert.Single(s.Of<PartialExitRequested>());
         Assert.Empty(s.Of<ExitFilled>());
+    }
+
+    /// <summary>The service may run from 09:25 while no entry is allowed before 09:30 IST (Execution:EntryNotBefore), although the strategy files allow entries from 09:20. Bar 26 ends 09:56 IST here: the gate is set just after it.</summary>
+    [Theory]
+    [MemberData(nameof(Enabled))]
+    public void EntryNotBefore_ASignalBeforeTheGate_OpensNothing_AndTheSameSignalAfterItDoes(string id)
+    {
+        var s = new Session(id, new TimeOnly(9, 57));
+        s.Bar(26, 2);                                                                       // 09:56:00 IST, before the gate
+        for (var t = 1; t <= 3; t++) s.Tick(26, t, 26, [.. ExecFixtures.Default.Select(q => q with { AgeMs = 100 })]);
+        Assert.Empty(s.Of<EntryOrderPlaced>());
+        Assert.Empty(s.Of<EntryFilled>());
+        s.Bar(28, 2);                                                                       // 09:58:00 IST, after the gate
+        for (var t = 1; t <= 3; t++) s.Tick(28, t, 28, [.. ExecFixtures.Default.Select(q => q with { AgeMs = 100 })]);
+        Assert.Single(s.Of<EntryFilled>());
     }
 
     [Theory]

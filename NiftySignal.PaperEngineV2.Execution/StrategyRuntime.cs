@@ -64,6 +64,8 @@ public sealed class StrategyRuntime
     readonly CompiledStrategy _strategy;
     readonly StrategyConfig _config;
     readonly ExecutionOptions _options;
+
+    bool BeforeEntryStart(TimeOnly istTime) => _options.Times.EntryNotBefore is { } notBefore && istTime < notBefore;
     readonly string _prefix;
     readonly List<Position> _positions = [];
     Intent? _pending;
@@ -382,7 +384,7 @@ public sealed class StrategyRuntime
     {
         if (_entryBlock is { } block) { Reject(input, output, right, null, RejectionReason.EntriesBlocked, $"entries blocked ({block})"); return false; }
         if (!_barAllowsEntries) { Reject(input, output, right, null, RejectionReason.EntriesBlocked, $"entries blocked ({_barBlock})"); return false; }
-        if (istTime >= _options.Times.EntryCutoff || !_strategy.IsEntryTimeAllowed(istTime)) { Reject(input, output, right, null, RejectionReason.OutsideEntryWindow, $"{istTime:HH\\:mm\\:ss} IST is outside the entry window"); return false; }
+        if (istTime >= _options.Times.EntryCutoff || BeforeEntryStart(istTime) || !_strategy.IsEntryTimeAllowed(istTime)) { Reject(input, output, right, null, RejectionReason.OutsideEntryWindow, $"{istTime:HH\\:mm\\:ss} IST is outside the entry window"); return false; }
         if (_config.Filters.MinCompletedBars is { } minBars && (_verifiedBars < minBars || _barSeq < minBars))
         { Reject(input, output, right, null, RejectionReason.WarmupIncomplete, $"{_verifiedBars} verified bar(s) evaluated (bar {_barSeq}); {minBars} completed bars are required before an entry"); return false; }
         if (_riskBreached) { Reject(input, output, right, null, RejectionReason.RiskBreach, "daily loss limit breached"); return false; }
@@ -545,7 +547,7 @@ public sealed class StrategyRuntime
         if (active is null || input.Parent is not { } parent || _consumedParents.Contains(active) || _waiting is not null || _pending is not null) return;
         if (_positions.Any(p => p.ParentTradeId == active)) return;
         // an eligibility is only created while entries are possible at all: a blocked or closed window creates nothing (and so cancels nothing again and again)
-        if (_invalidate is not null || _entryBlock is not null || _riskBreached || _fillsToday >= _config.Risk.MaxDailyTrades || istTime >= _options.Times.EntryCutoff) return;
+        if (_invalidate is not null || _entryBlock is not null || _riskBreached || _fillsToday >= _config.Risk.MaxDailyTrades || istTime >= _options.Times.EntryCutoff || BeforeEntryStart(istTime)) return;
         _waiting = new Waiting
         {
             Id = $"{_prefix}:{input.SessionId}:{active}", Right = parent.Right, SignalAt = parent.EntryAt ?? input.Now, ReferenceToken = null, ParentTradeId = active, CapturedBarSeq = _barSeq,
@@ -606,7 +608,7 @@ public sealed class StrategyRuntime
         var open = _positions.Count(p => p.State is PositionState.Open or PositionState.ExitPending);
         if (open >= _config.MaxConcurrent || Holding(w.Right == OptionRight.Call ? OptionRight.Put : OptionRight.Call))
         { WaitReason = "waiting for the held position to be confirmed closed (pending exit or position limit)"; return; }
-        if (!_barAllowsEntries || _entryBlock is not null || istTime >= _options.Times.EntryCutoff || !_strategy.IsEntryTimeAllowed(istTime))
+        if (!_barAllowsEntries || _entryBlock is not null || istTime >= _options.Times.EntryCutoff || BeforeEntryStart(istTime) || !_strategy.IsEntryTimeAllowed(istTime))
         {
             WaitReason = _entryBlock is { } blocked ? $"entries blocked ({blocked})" : !_barAllowsEntries ? $"entries blocked ({_barBlock})" : "outside the entry window";
             return;

@@ -73,19 +73,22 @@ Expected: all `PASS`, exit code 0. On any failure stop; do not install. (These c
 ## 5. Install (only after sections 1-4 are clean)
 
 1. Stop, in order, and confirm `Stopped`: `Stop-Service NiftySignalExecution, NiftySignalDashboard, NiftySignalObserver, NiftySignalHost`. Never with an open position.
-2. Copy program files from the package into `D:\NiftySignal\app\<Service>` (never `appsettings.Local.json`). For `appsettings.json` use the repository file of the release **minus the `SessionShutdown` block**; diff against the installed file first and keep anything that differs only by that block (the new Serilog JSON sinks come from this file).
+2. Copy program files from the package into `D:\NiftySignal\app\<Service>` (never `appsettings.Local.json`). For `appsettings.json` use the repository file of the release **minus the `SessionShutdown` block**; diff against the installed file first and keep anything that differs only by that block (the new Serilog JSON sinks and `Execution:EntryNotBefore` come from this file; verify with `Select-String EntryNotBefore D:\NiftySignal\app\Execution\appsettings.json`).
 3. Strategy files: copy only the 11 files named in the manifest, file by file; nothing else may remain in the folder (the startup script stops on an extra file).
-4. Dashboard, optional, in `Dashboard\appsettings.Local.json` (merge, do not replace): `"ExecutionHealth": { "ExpectedStartIst": "09:30", "StartGraceSeconds": 600 }` (reason: section 7).
+4. Dashboard, optional, in `Dashboard\appsettings.Local.json` (merge, do not replace): `"ExecutionHealth": { "ExpectedStartIst": "09:30", "StartGraceSeconds": 600 }` (reason: section 7, last bullet; optional).
 5. Install the pinned script over `D:\NiftySignal\deployment\rehearsal\Start-PaperSession.ps1` (backup in `$b\rehearsal`). `Set-PaperExecution.ps1` stays as installed unless its hash differs from the repository copy; then compare before replacing.
 6. Do not start services by hand. Optional read-only check after the next morning start: `.\Start-PaperSession.ps1 -CheckOnly` (elevated; starts nothing, sends nothing, activates nothing; exit 0 when all matches, 1 with the reasons printed).
 
 ## 6. Monday 7 Dec 2026
 
-The existing 08:00 task starts Dashboard/Host/Observer, waits for the FlatTrade login, waits for readiness and activates Execution through `Set-PaperExecution.ps1`. Owner: log in to FlatTrade on the Dashboard when asked; watch Telegram. Expected: Execution active shortly after 09:30 IST, ten strategies loaded as `id@version` equal to the manifest. No production reliability is claimed before a real shadow session is observed.
+The existing 08:00 task starts Dashboard/Host/Observer, waits for the FlatTrade login, waits for readiness and, **from 09:25 IST** (`-ActivateFrom`, default 09:25), activates Execution through `Set-PaperExecution.ps1`. Owner: log in to FlatTrade on the Dashboard when asked; watch Telegram. Expected: the Execution service running from 09:25 when readiness already holds, otherwise as soon as it does; ten strategies loaded as `id@version` equal to the manifest; **no entry before 09:30 IST**. No production reliability is claimed before a real shadow session is observed.
 
-## 7. Why Execution is not launched at 09:25
+## 7. How 09:25 start and "no entries before 09:30" are enforced
 
-Activation requires readiness (20 verified bars, the 09:30 residual anchor, lag within 5 s, ledger clean) and `Set-PaperExecution.ps1` refuses before 09:30 IST. A 09:25 launch would either bypass these gates or start a process that cannot trade, and would need a second scheduler entry. The Dashboard default `ExpectedStartIst 09:25` + 300 s grace ends at 09:30, so a normal 09:31 activation could show a `Silent` alarm (stale heartbeat from the previous day) for a short time. Section 5 step 4 aligns the expectation to 09:30 + 600 s locally; a genuine missed start (nothing by 09:40) still alarms. Repository defaults are unchanged. No scheduler change is required or applied.
+- Launcher: unchanged existing task and script. `Start-PaperSession.ps1` activates from `-ActivateFrom` (09:25; values outside 09:25-09:29 are refused); `Set-PaperExecution.ps1 -NonInteractivePaper` accepts 09:25-15:00 on weekdays. No second scheduler entry, so `Set-ExecutionLaunchSchedule.ps1` stays removed.
+- Entry gate (new, in the Execution engine): `Execution:EntryNotBefore` = `09:30` in the shipped `Execution\appsettings.json`. Strategy files still allow entries from 09:20 (their hashes are unchanged); the engine refuses to create, mature or fill any entry before the gate, for all strategies, while exits and protection are never gated. `Start-PaperSession.ps1` refuses to start if the setting is missing, malformed or overridden earlier than 09:30 (so merge step 5.2 below must carry it).
+- Readiness is **unchanged**: 20 verified bars, the Observer's 09:30 residual anchor, lag, ledger clean, three passes. If the anchor only exists after 09:30, activation happens when it does (shortly after 09:30); the 09:25 start then is not the binding constraint, and the engine gate costs nothing.
+- Dashboard: default `ExpectedStartIst 09:25` + 300 s grace ends 09:30. If readiness completes only after 09:30, a short `Silent` alarm is possible; optional local override (section 5 step 4) `ExpectedStartIst 09:30`, `StartGraceSeconds 600` avoids it, and a genuine missed start (nothing by 09:40) still alarms.
 
 ## 8. Rollback (prepared, not executed)
 
