@@ -203,7 +203,7 @@ public sealed class ImprovementPlanTests
             var c = Load(id).Config;
             Assert.True(c.Enabled);
             Assert.Equal((100d, 150d), (c.Premium.Min, c.Premium.Max));
-            Assert.Equal((2, 1, 5), (c.Lots, c.MaxConcurrent, c.Risk.MaxDailyTrades));
+            Assert.Equal((2, 1, 20), (c.Lots, c.MaxConcurrent, c.Risk.MaxDailyTrades));
             Assert.Equal(OnOppositeEntrySignal.ExitThenEnterOpposite, c.OnOppositeEntrySignal);       // close first, then open the opposite side
             Assert.Equal(id.EndsWith("_AVG5", StringComparison.Ordinal) ? id[..^5] : null, c.Avg5Parent);
         }

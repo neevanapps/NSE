@@ -75,7 +75,7 @@ public class ExecutionServiceStrategyTests
             }
             Assert.Equal(20, c.Filters.MinCompletedBars);
             Assert.Equal(OnOppositeEntrySignal.ExitThenEnterOpposite, c.OnOppositeEntrySignal);
-            Assert.Equal((2, 50_000d, 1_500d, 5, 1), (c.Lots, c.VirtualCapital, c.Risk.MaxDailyLoss, c.Risk.MaxDailyTrades, c.MaxConcurrent));
+            Assert.Equal((2, 50_000d, 10_000d, 20, 1), (c.Lots, c.VirtualCapital, c.Risk.MaxDailyLoss, c.Risk.MaxDailyTrades, c.MaxConcurrent));
             Assert.Equal((100d, 150d), (c.Premium.Min, c.Premium.Max));
             Assert.Equal((0.02, 2000, 60_000), (c.Execution.MaxSpreadFraction!.Value, c.Execution.MaxQuoteAgeMs, c.Execution.EntryOrderLifetimeMs));
             var p = c.PartialProfit!;

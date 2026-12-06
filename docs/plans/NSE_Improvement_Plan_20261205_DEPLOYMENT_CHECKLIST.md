@@ -4,12 +4,14 @@ Scope: the whole change on branch `feature/nse-improvement-plan-20261205` relati
 
 Facts below that are about the VM (strategy-file values, the installed startup script) come from the Phase A hand-over notes, not from the VM: **verify each against the VM before acting** (steps marked VERIFY).
 
-## 0. Decisions the owner must make first (blockers)
+## 0. Status of the earlier blockers and what remains for the owner
 
-1. **The startup script rejects this release as it stands.** `Start-PaperSession.ps1` (installed and the Phase A proposal) hard-codes: exactly six enabled strategies (`PRICE_FLOW_DELTA_5_10`, `_AVG5`, `TOTAL_ACTIVITY_5_10`, `_AVG5`, `TOTAL_VOTE_5_OF_6`, `_AVG5`), capital 50000, lots 2, `maxDailyTrades` 20, `maxDailyLoss` 10000 for every enabled strategy, SHA-256 pins for the two PFD files, and approved-release hash lists (platform `d035940`, Execution `5f33b21`). This release (a) enables four more strategies (`FUT_OPT_VOTE_7_OF_9`, `FUT_DEPTH_L5_5_10` and their `_AVG5`), whose shipped risk is `maxDailyTrades` 5 / `maxDailyLoss` 1500, (b) changes `PRICE_FLOW_DELTA_5_10_AVG5.json` (v2, so its pin fails), and (c) changes every binary. The script would refuse to activate. Decide: either extend the script's expected list, risk values, hashes and release lists (an owner-approved edit, then re-run its rehearsal suite), or ship the four new strategies with `"enabled": false` for the first session.
-2. **Do not copy the repository strategy folder over the VM's.** The repository ships `TOTAL_*` with `maxDailyTrades` 5 / `maxDailyLoss` 1500; the script expects 20 / 10000, so the VM's files carry owner overrides (VERIFY). Replace files individually and re-apply the VM's risk values, or compare the VM folder with the repository file by file first.
-3. **Legacy readers.** There is no Paper Engine V2 source for the toast / screenshot-trade-event triggers, so those readers stay NPT1-only (nothing is lost on a V2 deployment). Confirm that is acceptable.
-4. **No holiday calendar.** On a weekday exchange holiday the 09:25 task still starts the service; it finds no Observer session, blocks entries and holds nothing; the existing "no session" alert fires.
+Verified release properties (from the repository at the tested revision) are marked **[R]**; configuration that must be checked on the VM is marked **[VM]**.
+
+1. **Risk policy (decided by the owner, 2026-12-06): 20 trades and 10000 loss for every strategy.** **[R]** All eleven strategy files now carry it (2 lots, capital 50000 unchanged). **[VM]** Compare the VM's files with the release using the read-only commands and procedure in `NSE_Release_Strategy_Reconciliation_20261207.md`; do not copy the folder blindly.
+2. **Startup script: corrected, manifest-driven.** **[R]** `scripts/deployment/Start-PaperSession.ps1` no longer hard-codes strategies, risk, hashes or release lists. It reads `release-manifest.json` (built from the release package by `New-ReleaseManifest.ps1`) whose SHA-256 is the single pin (`ReleaseManifestHash`; `UNSET` refuses to start). It validates exact enabled identities and versions, file hashes, quantity/capital/risk, AVG5 parent bindings, rejects any strategy file that is not in the release, checks the package hash list and every program file, requires a paper-only manifest, no order-routing assembly in the Execution folder and no live-routing setting, and compares the running service's loaded `id@version` list with the manifest. Safety checks that already existed (time zone, ledger flat, static IP, readiness, activation window) are unchanged. **The script and its tests could not be executed in the development session (PowerShell execution was blocked); they are NOT yet run.** Run `Test-ReleaseManifest.ps1` and `Test-PaperStart.ps1` (section 7) before relying on it. **[VM]** the installed script must be replaced by this one and the manifest hash pinned in it.
+3. **Legacy NPT1 readers: retired, deferred.** **[R]** The legacy `trading` schema is not created; the retired NPT1-only toast and trade-event screenshot workflows stay unavailable when it is absent. Nothing active depends on it: the V2 positions and closed-trade grids read the pev2 ledger (`PaperEngineV2DataService`), V2 notifications come from the Execution alert outbox, and the scheduled Telegram Dashboard snapshots use the adaptive screenshot processor. The screenshot worker's trade-event candidate list is empty without the legacy ledger (tested); the legacy Paper Live page (NPT1) shows nothing. V2 trade-event-triggered toasts/screenshots were never implemented: **deferred functionality, no new subsystem was added.**
+4. **No holiday calendar.** On a weekday exchange holiday the 09:25 task still starts the service; with no Observer session the protection policy blocks entries and flattens nothing (unit-tested), and the Observer "no session" alert fires.
 
 ## 1. What changes, by application
 
@@ -20,7 +22,7 @@ Facts below that are about the VM (strategy-file values, the installed startup s
 | NiftySignalHost | config only | Serilog text + JSON sinks, `Application` property |
 | NiftySignalObserver | config only | the same logging change (no code path change; it already writes the Top-5 depth sidecar since migration `20261124060445`) |
 
-Phase A prerequisites: the Execution integrity gate settings are in the Execution `appsettings.json` (`FuturesSilenceSeconds` 10, `OptionSilenceSeconds` 10, `BasketContractSilenceSeconds` 10, `CatchUpSettleSeconds` 2, `InterruptionProtectiveSeconds` 30). The Phase A mixed-release rules (Execution from the Phase A list, platform from the `d035940` list) no longer apply: this is a single new release; the startup script's release lists must be regenerated for it (section 0.1).
+Phase A prerequisites: the Execution integrity gate settings are in the Execution `appsettings.json` (`FuturesSilenceSeconds` 10, `OptionSilenceSeconds` 10, `BasketContractSilenceSeconds` 10, `CatchUpSettleSeconds` 2, `InterruptionProtectiveSeconds` 30). The Phase A mixed-release rules (Execution from the Phase A list, platform from the `d035940` list) no longer apply: this is a single new release; the startup script now validates this single release through the pinned release manifest (section 0.2); the old two-list mixed-release pins are gone.
 
 ## 2. Database and schema compatibility
 
@@ -33,10 +35,11 @@ Phase A prerequisites: the Execution integrity gate settings are in the Executio
 
 ## 3. Strategy folder and Shadow/Paper-only configuration
 
-- New/changed strategy files (shipped versions): `TOTAL_VOTE_5_OF_6` v4, `TOTAL_VOTE_5_OF_6_AVG5` v2, `PRICE_FLOW_DELTA_5_10_AVG5` v2, `TOTAL_ACTIVITY_5_10_AVG5` v2, new `FUT_OPT_VOTE_7_OF_9` v1, `FUT_DEPTH_L5_5_10` v1 and their `_AVG5` v1. All AVG5 files carry `avg5Parent`; a missing parent fails the strategy's activation with `MissingParent` (nothing else is affected).
-- Every strategy is paper: no live-order path exists in the shipped Execution configuration; `Execution:Enabled` stays under `Set-PaperExecution.ps1` on the VM. Do not change that script or the setting as part of this deployment.
-- Preserve the VM's `appsettings.Local.json` (including `Execution:Enabled`, `Execution:Strategies` pins and any risk overrides); do not overwrite it.
-- Activity/s filter (`Execution:ActivityFilter` in the shipped `appsettings.json`): Enabled true, `CurrentWindowBars` 5, `BaselineWindowBars` 100, `MinimumActivityPerSecond` 130, `MinimumRelativeActivityRatio` 0.70. Disabling is `Enabled=false` in `appsettings.Local.json`.
+- Ten enabled strategies, one disabled (`TOTAL_VOTE_4_OF_6`), all 2 lots, capital 50000, 20 trades, 10000 loss **[R]**: `TOTAL_VOTE_5_OF_6` v4, `TOTAL_VOTE_5_OF_6_AVG5` v2, `PRICE_FLOW_DELTA_5_10_AVG5` v2, `TOTAL_ACTIVITY_5_10_AVG5` v2, `PRICE_FLOW_DELTA_5_10` v1, `TOTAL_ACTIVITY_5_10` v3, new `FUT_OPT_VOTE_7_OF_9`, `FUT_DEPTH_L5_5_10` and their `_AVG5` (v1). Five AVG5 files bind to their originals (`avg5Parent`); a missing parent fails only that strategy's activation (`MissingParent`).
+- The Execution program has no broker or order-routing reference (asserted by a test); there is no live-order code path in this release. `Execution:Enabled` stays under `Set-PaperExecution.ps1` on the VM. Do not change either as part of this deployment.
+- Preserve the VM's `appsettings.Local.json` (including `Execution:Enabled` and Telegram/connection settings); never overwrite it.
+- Activity/s filter (`Execution:ActivityFilter`, shipped defaults **[R]**): Enabled true, `CurrentWindowBars` 5, `BaselineWindowBars` 100, `MinimumActivityPerSecond` 130, `MinimumRelativeActivityRatio` 0.70. The Host V2 runtime is disabled in production and does not apply the filter.
+- **[VM]** Strategy files: follow `NSE_Release_Strategy_Reconciliation_20261207.md` (export, compare config hashes, decide, install file by file).
 
 ## 4. Market State V1 (Dashboard, shadow only)
 
@@ -47,7 +50,11 @@ Phase A prerequisites: the Execution integrity gate settings are in the Executio
 
 ## 5. Scheduler (prepared, not applied)
 
-`scripts/deployment/Set-ExecutionLaunchSchedule.ps1` is a dry run by default and was **not executed** in this validation (the run was not permitted from the development session). Dry run (changes nothing): `.\Set-ExecutionLaunchSchedule.ps1 -ComputerName <vm>` prints the time zone, the service start mode, any other task that already launches the service and the exact rollback command. It refuses to apply unless the machine is on India Standard Time, the service exists and no other task launches it. Apply (only with deployment approval): add `-Apply` (service to Manual start, task `NiftySignalExecution-Launch` Mon–Fri 09:25). Rollback: `Unregister-ScheduledTask -TaskName NiftySignalExecution-Launch -Confirm:$false; Set-Service NiftySignalExecution -StartupType <previous mode printed by the dry run>`. The Dashboard expects the start by 09:25 (`ExecutionHealth:ExpectedStartIst`) and alerts if it is still missing at 09:30 (`StartGraceSeconds` 300). `Start-PaperSession.ps1` also starts services: run the dry run first and resolve any duplicate launcher before applying.
+`scripts/deployment/Set-ExecutionLaunchSchedule.ps1` (dry run by default; **not executed in the development session**, PowerShell execution was blocked, so its dry-run output is unverified: the owner runs it and reads the output before any apply).
+- **Dry run (changes nothing):** `.\Set-ExecutionLaunchSchedule.ps1 -ComputerName <vm>` prints the time zone, the service start mode, any task that already launches `NiftySignalExecution`, any existing paper-start task, the planned change and the exact rollback command.
+- **Existing launch mechanism:** the existing task `NiftySignal Paper Start` (08:00 Mon–Fri, runs `Start-PaperSession.ps1`) is complementary and is **not replaced**: it starts Dashboard/Host/Observer if stopped, waits for the login and activates paper Execution from 09:30. The 09:25 task only pre-starts the Execution service (so recovery, reconciliation and strategy load happen before 09:30); `Start-PaperSession.ps1` does not start the Execution service before activation, so the two do not start it twice. The script refuses to apply if another task already launches the service by name (no duplicate task) and registers its own task with `-Force` (re-applying replaces it, never duplicates it).
+- **Apply (only with deployment approval):** add `-Apply` (machine must be India Standard Time; service to Manual start; task `NiftySignalExecution-Launch` Mon–Fri 09:25). **Rollback:** `Unregister-ScheduledTask -TaskName NiftySignalExecution-Launch -Confirm:$false; Set-Service NiftySignalExecution -StartupType <previous mode printed by the dry run>`.
+- The Dashboard expects the start by 09:25 (`ExecutionHealth:ExpectedStartIst`) and alerts if it is still missing at 09:30 (`StartGraceSeconds` 300). Holidays and outside-session behaviour: section 0.4.
 
 ## 6. Logging, disk and HTTPS
 
@@ -58,11 +65,23 @@ Phase A prerequisites: the Execution integrity gate settings are in the Executio
 ## 7. Order of operations (outside market hours, owner-run)
 
 1. VERIFY: services stopped or idle, ledger flat (`Start-PaperSession.ps1 -CheckFlat`), no open paper position; previous binaries, `appsettings.Local.json` and the strategy folder backed up (file copy with hashes).
-2. Resolve section 0 (startup script, strategy risk values). Re-run the startup script's rehearsal suite on a copy.
+2. On the build machine: package the release, run `New-ReleaseManifest.ps1` and `--list-strategies`; on the VM run the read-only export (reconciliation document) and reconcile. Run `Test-ReleaseManifest.ps1` and `Test-PaperStart.ps1` (below). Pin the manifest SHA-256 in `Start-PaperSession.ps1` and install it; run `Start-PaperSession.ps1 -CheckOnly` (read-only).
 3. Stop NiftySignalExecution. Deploy Host, Observer, Dashboard binaries and config (keep `appsettings.Local.json`). Deploy Execution with the reconciled strategy folder.
 4. Dashboard: confirm the calibration file hash; leave `MarketState:Enabled` false unless the owner enables it for the first full session.
 5. Start in the usual order: Host/Observer, Dashboard, Execution last (or leave the 09:25 task to start it, section 5).
 6. Enable nothing live. `Execution:Enabled` changes only through the existing `Set-PaperExecution.ps1` flow.
+
+### Owner-run test commands for the startup script (ordinary PowerShell, not elevated; temporary folder only)
+
+```powershell
+powershell -NoProfile -File .\scripts\deployment\Test-ReleaseManifest.ps1
+```
+
+```powershell
+powershell -NoProfile -File .\scripts\deployment\Test-PaperStart.ps1
+```
+
+Expected: `0 case(s) failed` and `0 scenario(s) failed`. `Test-ReleaseManifest.ps1` covers the valid ten-strategy release and deliberately invalid ones (unset/changed manifest, edited strategy file, extra or missing file, changed lots/risk/version/enabled, broken or non-enabled AVG5 parent, non-paper manifest, malformed commit, order-routing assembly, live-routing setting).
 
 ## 8. Smoke checks (first session)
 
